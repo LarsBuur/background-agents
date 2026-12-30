@@ -63,6 +63,7 @@ const OPERATION_LABELS: Record<AuditOperationAction, string> = {
   "memory.approved": "Memory approved",
   "memory.rejected": "Memory rejected",
   "memory.superseded": "Memory superseded",
+  "memory.personal_read": "Personal memory read by an agent",
   "session.private_break_glass": "Private session break-glass read",
   "session.visibility_changed": "Session visibility changed",
   "session.moved": "Session moved",
@@ -74,6 +75,8 @@ const OPERATION_LABELS: Record<AuditOperationAction, string> = {
   "workspace.default_role_assigned": "Default role assigned",
   "workspace.owner_bootstrapped": "Owner bootstrapped",
   "workspace.user_merged": "Users merged",
+  "workspace.admission_policy_updated": "Sign-in allowlist updated",
+  "workspace.admission_policy_maintenance": "Sign-in allowlist maintenance",
   "team.created": "Team created",
   "team.updated": "Team updated",
   "team.archived": "Team archived",
@@ -89,6 +92,9 @@ const OPERATION_LABELS: Record<AuditOperationAction, string> = {
   "team.binding_added": "Team channel binding added",
   "team.binding_removed": "Team channel binding removed",
   "automation.executor_changed": "Automation executor changed",
+  "personal_access_token.created": "Personal access token created",
+  "personal_access_token.revoked": "Personal access token revoked",
+  "workspace.personal_access_token_policy_updated": "Access token policy updated",
 };
 
 const OBSERVATION_LABELS: Record<AuditObservationAction, string> = {
@@ -120,6 +126,12 @@ function badgeTreatment(interpretation: AuditEventInterpretation): BadgeTreatmen
 }
 
 function actorSummary(event: AuditEvent): string {
+  if (event.principalKind === "personal-access-token") {
+    const tokenId = event.metadata.personalAccessTokenId;
+    const token = typeof tokenId === "string" ? `Personal access token / ${tokenId}` : null;
+    const owner = event.actorUserIdSnapshot ? `User / ${event.actorUserIdSnapshot}` : null;
+    return [token ?? "Personal access token", owner].filter(Boolean).join(" / ");
+  }
   if (event.actorServiceSnapshot && event.actorUserIdSnapshot) {
     return `Service / ${event.actorServiceSnapshot} / User actor / ${event.actorUserIdSnapshot}`;
   }
@@ -164,11 +176,11 @@ export function AuditEventCard({ event }: { event: AuditEvent }) {
         <dl className="mt-3 grid min-w-0 gap-x-5 gap-y-2 text-xs sm:grid-cols-2">
           <div className="min-w-0">
             <dt className="text-muted-foreground">Actor</dt>
-            <dd className="break-words font-mono text-foreground">{actorSummary(event)}</dd>
+            <dd className="wrap-break-word font-mono text-foreground">{actorSummary(event)}</dd>
           </div>
           <div className="min-w-0">
             <dt className="text-muted-foreground">Resource</dt>
-            <dd className="break-words font-mono text-foreground">{resourceSummary(event)}</dd>
+            <dd className="wrap-break-word font-mono text-foreground">{resourceSummary(event)}</dd>
           </div>
           <div className="min-w-0">
             <dt className="text-muted-foreground">Request</dt>
@@ -176,12 +188,12 @@ export function AuditEventCard({ event }: { event: AuditEvent }) {
           </div>
           <div className="min-w-0">
             <dt className="text-muted-foreground">Reason</dt>
-            <dd className="break-words font-mono text-foreground">{event.reasonCode}</dd>
+            <dd className="wrap-break-word font-mono text-foreground">{event.reasonCode}</dd>
           </div>
           {interpretation.kind === "authorization_decision" && (
             <div className="min-w-0">
               <dt className="text-muted-foreground">HTTP response</dt>
-              <dd className="break-words font-mono text-foreground">
+              <dd className="wrap-break-word font-mono text-foreground">
                 {interpretation.httpStatus === null
                   ? "Not recorded"
                   : formatHttpStatus(interpretation.httpStatus)}
@@ -191,10 +203,10 @@ export function AuditEventCard({ event }: { event: AuditEvent }) {
         </dl>
 
         <details className="mt-3 text-xs">
-          <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-hidden hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             Structured details
           </summary>
-          <pre className="mt-2 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-[11px] leading-5 text-foreground">
+          <pre className="mt-2 max-w-full overflow-x-auto whitespace-pre-wrap wrap-break-word rounded-md bg-muted p-3 font-mono text-[11px] leading-5 text-foreground">
             {JSON.stringify(
               {
                 eventId: event.id,
@@ -284,7 +296,7 @@ export function AuditLogSettings() {
         ref={headingRef}
         id="audit-log-heading"
         tabIndex={-1}
-        className="mb-1 rounded-sm text-xl font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mb-1 rounded-sm text-xl font-semibold text-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
       >
         Audit log
       </h2>

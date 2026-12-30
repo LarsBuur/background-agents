@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 import { UserStore } from "../db/user-store";
 import { SessionIndexStore } from "../db/session-index";
-import { checkSessionAccess } from "@open-inspect/shared";
+import { checkSessionAccess, type SessionCapabilities } from "@open-inspect/shared";
 import { SessionCollaboratorStore } from "../db/session-collaborators";
 import { TeamMembershipStore } from "../db/team-memberships";
 import {
@@ -133,6 +133,20 @@ async function handleSandboxError(
   });
 }
 
+async function handleSandboxBootstrap(
+  request: Request,
+  _env: Env,
+  params: SessionParams,
+  ctx: SessionRouteContext
+): Promise<Response> {
+  const authorization = request.headers.get("Authorization");
+  if (!authorization) return error("Unauthorized", 401);
+  return ctx.sessionRuntime.fetch(params.id, SessionInternalPaths.sandboxBootstrap, {
+    method: "POST",
+    headers: { Authorization: authorization },
+  });
+}
+
 async function handleParticipantProfiles(
   _request: Request,
   _env: Env,
@@ -169,6 +183,26 @@ async function handleParticipantProfiles(
   return Response.json({ profiles } satisfies SessionParticipantProfilesResponse);
 }
 
+/**
+ * The capabilities a snapshot reports, limited for a token to what the routes that accept tokens
+ * let it do: read and prompt. Lifecycle, sandbox, deletion, and sharing routes refuse tokens
+ * whatever the grant holds, so reporting them would tell a client it can do what it cannot.
+ */
+function tokenReachableCapabilities(
+  capabilities: SessionCapabilities,
+  viaToken: boolean
+): SessionCapabilities {
+  if (!viaToken) return capabilities;
+  return {
+    ...capabilities,
+    canManageLifecycle: false,
+    canDelete: false,
+    canSandbox: false,
+    canManageCollaborators: false,
+    canChangeVisibility: false,
+  };
+}
+
 async function handleSessionSnapshot(
   _request: Request,
   env: Env,
@@ -199,9 +233,15 @@ async function handleSessionSnapshot(
     ctx.sessionAdmission?.row.collaboratorIds ??
     (await new SessionCollaboratorStore(ctx.db).listUserIds(sessionId));
   const accessRow = { ...row, ownerUserId: row.userId ?? null, collaboratorIds: collaborators };
-  const sandboxAllowed = resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
-    ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
-    : ctx.authorization?.permissions.includes("sessions.sandbox_access");
+  // Sandbox URLs carry the agent's full authority, and the routes that hand them out
+  // (`sandbox-access`, `tunnel-urls`) refuse tokens, so a token never reads them here either,
+  // whatever it was granted.
+  const viaToken = ctx.principal?.kind === "personal-access-token";
+  const sandboxAllowed =
+    !viaToken &&
+    (resolverDecides(teamsEnforcementMode(ctx, env), accessRow, "sandbox")
+      ? checkSessionAccess(viewer, accessRow, "sandbox").allowed
+      : ctx.authorization?.permissions.includes("sessions.sandbox_access"));
   const snapshot = sandboxAllowed ? parsed.data : redactSessionSnapshotSandboxAccess(parsed.data);
   snapshot.session = {
     ...snapshot.session,
@@ -209,7 +249,10 @@ async function handleSessionSnapshot(
     ownerTeamId: row.ownerTeamId,
     visibility: row.visibility,
     collaborators: [...collaborators],
-    capabilities: effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+    capabilities: tokenReachableCapabilities(
+      effectiveSessionCapabilities(viewer, accessRow, teamsEnforcementMode(ctx, env)),
+      viaToken
+    ),
   };
   const headers = new Headers(response.headers);
   headers.delete("Content-Length");
@@ -354,7 +397,11 @@ sessionRuntimeProxyRoutes.get(
 );
 sessionRuntimeProxyRoutes.get(
   "/sessions/:id",
-  admit({ ...SCM_AGNOSTIC_HUMAN_USER_ROUTE, authorization: requireSession("read") }),
+  admit({
+    ...SCM_AGNOSTIC_HUMAN_USER_ROUTE,
+    authorization: requireSession("read"),
+    personalAccessTokens: "accept",
+  }),
   (c) => dispatchSession(c, handleSessionSnapshot)
 );
 sessionRuntimeProxyRoutes.post(
@@ -376,6 +423,11 @@ sessionRuntimeProxyRoutes.post(
   admit({ ...SCM_AGNOSTIC_HANDLER_AUTHENTICATED_ROUTE, authorization: NO_AUTHORIZATION }),
   (c) => dispatchSession(c, handleSandboxError)
 );
+sessionRuntimeProxyRoutes.post(
+  "/sessions/:id/sandbox-bootstrap",
+  admit({ ...SCM_AGNOSTIC_HANDLER_AUTHENTICATED_ROUTE, authorization: NO_AUTHORIZATION }),
+  (c) => dispatchSession(c, handleSandboxBootstrap)
+);
 sessionRuntimeProxyRoutes.get(
   "/sessions/:id/events",
   admit({
@@ -383,6 +435,7 @@ sessionRuntimeProxyRoutes.get(
     authorization: requireSession("read", {
       actorlessGrants: [{ service: "slack-bot" }, { service: "linear-bot" }],
     }),
+    personalAccessTokens: "accept",
   }),
   (c) =>
     dispatchSession(
@@ -415,7 +468,11 @@ sessionRuntimeProxyRoutes.get(
 );
 sessionRuntimeProxyRoutes.get(
   "/sessions/:id/messages",
-  admit({ ...GITHUB_USER_OR_SERVICE_ROUTE, authorization: requireSession("read") }),
+  admit({
+    ...GITHUB_USER_OR_SERVICE_ROUTE,
+    authorization: requireSession("read"),
+    personalAccessTokens: "accept",
+  }),
   (c) =>
     dispatchSession(
       c,

@@ -125,7 +125,7 @@ function PullRequestRow({
         <span className="text-foreground">{label}</span>
       )}
       {showHead && prHead && (
-        <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]" title={prHead}>
+        <span className="min-w-0 text-muted-foreground wrap-anywhere" title={prHead}>
           {prHead}
         </span>
       )}
@@ -163,6 +163,16 @@ export function MetadataSection({
   const isMultiRepo = (repositories?.length ?? 0) > 1;
   const hasPrArtifact = artifacts.some((a) => a.type === "pr");
   const showSyncButton = canManageLifecycle && Boolean(sessionId) && hasPrArtifact;
+  // The timeline shows every occurrence. List each distinct warning once, so a warning
+  // repeated on every prompt does not stack.
+  const distinctWarnings = [
+    ...new Map(
+      warnings.map((warning) => [
+        JSON.stringify([warning.scope, warning.repoOwner, warning.repoName, warning.message]),
+        warning,
+      ])
+    ).values(),
+  ];
 
   // Sessions can hold several PRs (one open PR per head branch); list them
   // all, oldest first — creation order matches PR-number order.
@@ -250,7 +260,7 @@ export function MetadataSection({
                   href={getScmRepoUrl(repoOwner, repoName)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-accent [overflow-wrap:anywhere] hover:underline"
+                  className="text-accent wrap-anywhere hover:underline"
                   title={`${repoOwner}/${repoName}`}
                 >
                   {repoOwner}/{repoName}
@@ -363,7 +373,7 @@ export function MetadataSection({
                       href={getScmRepoUrl(repo.repoOwner, repo.repoName)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-w-0 text-accent [overflow-wrap:anywhere] hover:underline"
+                      className="min-w-0 text-accent wrap-anywhere hover:underline"
                       title={`${repo.repoOwner}/${repo.repoName}`}
                     >
                       {repo.repoOwner}/{repo.repoName}
@@ -382,13 +392,13 @@ export function MetadataSection({
                           href={repoBranchUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-w-0 text-accent [overflow-wrap:anywhere] hover:underline"
+                          className="min-w-0 text-accent wrap-anywhere hover:underline"
                           title={repo.branchName}
                         >
                           {repo.branchName}
                         </a>
                       ) : (
-                        <span className="min-w-0 [overflow-wrap:anywhere]" title={repo.branchName}>
+                        <span className="min-w-0 wrap-anywhere" title={repo.branchName}>
                           {repo.branchName}
                         </span>
                       )}
@@ -419,9 +429,9 @@ export function MetadataSection({
       )}
 
       {/* Non-fatal boot/runtime warnings */}
-      {warnings.length > 0 && (
+      {distinctWarnings.length > 0 && (
         <div className="space-y-1">
-          {warnings.map((warning) => (
+          {distinctWarnings.map((warning) => (
             <div
               key={
                 warning.ackId ??
@@ -436,11 +446,16 @@ export function MetadataSection({
               }
               className="flex items-start gap-2 text-xs text-warning"
             >
-              <ErrorIcon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+              <ErrorIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span className="min-w-0">
                 {(warning.repoOwner && warning.repoName
                   ? `${warning.repoOwner}/${warning.repoName}: `
                   : "") + warning.message}
+                {warning.scope === "mcp" && (
+                  <a className="ml-1 underline" href="/settings?tab=mcp-connections">
+                    Your MCP connections
+                  </a>
+                )}
               </span>
             </div>
           ))}

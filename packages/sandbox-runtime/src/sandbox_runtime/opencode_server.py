@@ -14,6 +14,7 @@ import httpx
 
 from .constants import OPENCODE_PORT
 from .git_excludes import install_runtime_git_excludes
+from .managed_mcp import managed_marker
 from .mcp_packages import McpPackageInstaller
 from .memories import memory_path
 from .process_output import iter_process_lines
@@ -300,15 +301,19 @@ class OpenCodeServer:
         return installed
 
     def _setup_managed_oauth(self) -> None:
-        """Write OpenCode OAuth sentinels for control-plane-managed providers."""
+        """Sync OpenCode auth entries with the control-plane-managed providers.
+
+        Writes an OAuth sentinel for every provider the control plane brokers,
+        and drops sentinels for providers it no longer brokers. The removal
+        matters on snapshot restores: OpenCode prefers an OAuth entry over a
+        provider's API key env var, so a leftover sentinel would shadow a key
+        the operator installed to replace the subscription.
+        """
         openai_managed = os.environ.get("OPENAI_OAUTH_MANAGED")
         xai_managed = os.environ.get("XAI_OAUTH_MANAGED")
-        if not openai_managed and not xai_managed:
-            return
 
         try:
             auth_dir = Path.home() / ".local" / "share" / "opencode"
-            auth_dir.mkdir(parents=True, exist_ok=True)
 
             oauth_entry = {
                 "type": "oauth",
@@ -325,7 +330,7 @@ class OpenCodeServer:
             auth_file = auth_dir / "auth.json"
             tmp_file = auth_dir / ".auth.json.tmp"
 
-            existing_entries = {}
+            existing_entries: dict[str, Any] = {}
             if auth_file.exists():
                 try:
                     existing = json.loads(auth_file.read_text())
@@ -333,7 +338,7 @@ class OpenCodeServer:
                         existing_entries = existing
                 except (OSError, json.JSONDecodeError):
                     self.log.warn("managed_oauth.existing_auth_invalid")
-            existing_entries = {
+            retained = {
                 key: value
                 for key, value in existing_entries.items()
                 if not (
@@ -342,7 +347,11 @@ class OpenCodeServer:
                     and key not in entries
                 )
             }
-            entries = {**existing_entries, **entries}
+            merged = {**retained, **entries}
+            if not entries and merged == existing_entries:
+                return
+            entries = merged
+            auth_dir.mkdir(parents=True, exist_ok=True)
 
             # Write to a temp file created with 0o600 from the start, then
             # atomically rename so the target is never world-readable.
@@ -378,7 +387,16 @@ class OpenCodeServer:
                 continue
             if server.get("type") == "remote":
                 entry: dict[str, Any] = {"type": "remote", "url": server.get("url", "")}
-                auth_headers = server.get("headers") or server.get("env") or {}
+                marker = managed_marker(server)
+                auth_headers = (
+                    (server.get("headers") or {})
+                    if marker
+                    else (server.get("headers") or server.get("env") or {})
+                )
+                if marker:
+                    entry["oauth"] = False
+                    if marker["auth_mode"] == "user_oauth":
+                        entry["enabled"] = False
                 if auth_headers:
                     entry["headers"] = dict(auth_headers)
                 config[name] = entry

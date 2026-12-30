@@ -1,86 +1,42 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 /**
  * The routes that accept personal access tokens, through the deployed Worker against real D1 and
  * the session Durable Object: each reads or writes as the token's owner, within the token's grant,
- * and the neighbouring routes that do not accept tokens refuse them.
+ * and the neighbouring routes that do not accept tokens refuse them. Managing a session's
+ * lifecycle and reading its children have their own files.
  */
 
-import { createExecutionContext, env, SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PermissionId } from "@open-inspect/shared/rbac";
 import { AutomationStore } from "../../src/db/automation-store";
-import { PersonalAccessTokenStore } from "../../src/db/personal-access-tokens";
 import { SessionIndexStore } from "../../src/db/session-index";
 import { TeamMembershipStore } from "../../src/db/team-memberships";
 import { TeamStore } from "../../src/db/teams";
 import { MemoryRecordStore } from "../../src/db/memory-records";
 import { SessionMemorySelectionStore } from "../../src/db/session-memory-selections";
 import { cleanD1Tables } from "./cleanup";
+import { initSession, queryDO, seedEvents, serviceFetch } from "./helpers";
 import {
-  initSession,
-  queryDO,
-  routeRequest,
-  seedActiveUser,
-  seedEvents,
-  serviceFetch,
-} from "./helpers";
+  ADMIN,
+  BASE,
+  expectRefusal,
+  issueToken,
+  OTHER,
+  OWNER,
+  seedTokenOwners,
+  withToken,
+  withTokenIn,
+} from "./personal-access-token-helpers";
 import { runInSessionDO } from "./session-do-access";
 import { fetchRuns } from "./run-helpers";
 import { seedEnvironment } from "./ownership-test-helpers";
 
-const BASE = "https://cp.test";
-const OWNER = "77777777777777777777777777777777";
-const OTHER = "88888888888888888888888888888888";
-const ADMIN = "99999999999999999999999999999999";
-
-async function issueToken(userId: string, permissions: PermissionId[]): Promise<string> {
-  const result = await new PersonalAccessTokenStore(env.DB).issue({
-    userId,
-    name: "integration",
-    permissions,
-    expiresAt: Date.now() + 60 * 60 * 1000,
-    now: Date.now(),
-    requestId: "integration",
-  });
-  if (result.kind !== "issued") throw new Error("token was not issued");
-  return result.token.token;
-}
-
-function withToken(token: string, path: string, init: { method?: string; body?: unknown } = {}) {
-  return SELF.fetch(`${BASE}${path}`, {
-    method: init.method ?? "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-  });
-}
-
-/** `withToken`, against a Worker running with the given teams enforcement mode. */
-async function withTokenIn(
-  mode: "off" | "shadow" | "on",
-  token: string,
-  path: string,
-  init: { method?: string; body?: unknown } = {}
-) {
-  return routeRequest(
-    new Request(`${BASE}${path}`, {
-      method: init.method ?? "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    }),
-    { ...env, TEAMS_ENFORCEMENT: mode },
-    createExecutionContext()
-  );
-}
-
 const SUBSCRIPTION_ACCOUNT_ID = "a".repeat(32);
+const API_KEY_ACCOUNT_ID = "b".repeat(32);
 
-/** An Anthropic subscription account as the installation default, with API keys for automated use. */
-async function seedSubscriptionDefaultWithApiKeyForAutomation() {
+/** An Anthropic subscription account next to an API key that is the provider's default connection. */
+async function seedSubscriptionAndApiKeyDefault() {
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO model_provider_accounts
@@ -88,10 +44,15 @@ async function seedSubscriptionDefaultWithApiKeyForAutomation() {
        VALUES (?, 'anthropic', 'Team plan', 'active', ?, ?, 1, 1)`
     ).bind(SUBSCRIPTION_ACCOUNT_ID, ADMIN, ADMIN),
     env.DB.prepare(
+      `INSERT INTO model_provider_accounts
+         (id, provider, display_name, status, auth_kind, created_by, updated_by, created_at, updated_at)
+       VALUES (?, 'anthropic', 'API key', 'active', 'api_key', ?, ?, 1, 1)`
+    ).bind(API_KEY_ACCOUNT_ID, ADMIN, ADMIN),
+    env.DB.prepare(
       `INSERT INTO model_provider_account_defaults
-         (provider, provider_account_id, unattended_mode, created_by, updated_by, created_at, updated_at)
-       VALUES ('anthropic', ?, 'api_key', ?, ?, 1, 1)`
-    ).bind(SUBSCRIPTION_ACCOUNT_ID, ADMIN, ADMIN),
+         (provider, provider_account_id, default_api_key_account_id, created_by, updated_by, created_at, updated_at)
+       VALUES ('anthropic', ?, ?, ?, ?, 1, 1)`
+    ).bind(API_KEY_ACCOUNT_ID, API_KEY_ACCOUNT_ID, ADMIN, ADMIN),
   ]);
 }
 
@@ -99,7 +60,7 @@ async function saveAutomation(id: string, userId: string) {
   await env.DB.prepare(
     `INSERT INTO automations
        (id, name, instructions, schedule_cron, model, created_by, user_id, created_at, updated_at)
-     VALUES (?, ?, 'Run tests', '0 9 * * *', 'anthropic/claude-sonnet-4-6', ?, ?, 1, 1)`
+     VALUES (?, ?, 'Run tests', '0 9 * * *', '${TEST_MODELS.default}', ?, ?, 1, 1)`
   )
     .bind(id, id, userId, userId)
     .run();
@@ -114,21 +75,7 @@ async function invocationActorKinds(automationId: string): Promise<string[]> {
   return results.map((row) => row.actor_kind);
 }
 
-async function expectRefusal(response: Response, status: number, code: string) {
-  expect(response.status).toBe(status);
-  await expect(response.json()).resolves.toMatchObject({ code });
-}
-
-beforeEach(async () => {
-  await cleanD1Tables();
-  // Members by the default role assignment; ADMIN is promoted.
-  for (const userId of [OWNER, OTHER, ADMIN]) await seedActiveUser(userId);
-  await env.DB.prepare(
-    "UPDATE user_role_assignments SET role_id = 'role_builtin_administrator' WHERE user_id = ?"
-  )
-    .bind(ADMIN)
-    .run();
-});
+beforeEach(seedTokenOwners);
 afterEach(cleanD1Tables);
 
 describe("reading sessions with a token", () => {
@@ -163,22 +110,32 @@ describe("reading sessions with a token", () => {
     const token = await issueToken(OWNER, [
       "sessions.read",
       "sessions.create",
+      "sessions.collaborate",
       "sessions.sandbox_access",
       "sessions.lifecycle",
+      "sessions.delete",
+      "sessions.bulk_archive",
     ]);
     for (const [method, path] of [
       ["GET", `/sessions/${sessionName}/tunnel-urls`],
       ["GET", `/sessions/${sessionName}/sandbox-access`],
-      ["POST", `/sessions/${sessionName}/archive`],
-      ["POST", `/sessions/${sessionName}/stop`],
       ["POST", `/sessions/${sessionName}/pr`],
+      ["POST", `/sessions/${sessionName}/media`],
+      ["DELETE", `/sessions/${sessionName}`],
+      ["POST", "/sessions/batch-archive"],
+      ["PATCH", `/sessions/${sessionName}/budget`],
+      ["POST", `/sessions/${sessionName}/children`],
+      ["POST", `/sessions/${sessionName}/children/child-1/cancel`],
     ] as const) {
       await expectRefusal(
-        await withToken(token, path, { method, body: method === "POST" ? {} : undefined }),
+        await withToken(token, path, { method, body: method === "GET" ? undefined : {} }),
         403,
         "personal_access_token_not_accepted"
       );
     }
+    expect(await new SessionIndexStore(env.DB).get(sessionName)).toMatchObject({
+      status: "created",
+    });
   });
 });
 
@@ -272,12 +229,21 @@ describe("reading one session with a token", () => {
         capabilities: {
           canRead: true,
           canCollaborate: true,
-          canManageLifecycle: false,
+          canManageLifecycle: true,
           canDelete: false,
           canSandbox: false,
           canManageCollaborators: false,
           canChangeVisibility: false,
         },
+      },
+    });
+
+    // And within those, only what the token was granted.
+    const reader = await issueToken(OWNER, ["sessions.read"]);
+    const read = await withToken(reader, `/sessions/${sessionName}`);
+    await expect(read.json()).resolves.toMatchObject({
+      session: {
+        capabilities: { canRead: true, canCollaborate: false, canManageLifecycle: false },
       },
     });
   });
@@ -294,13 +260,122 @@ describe("reading one session with a token", () => {
   });
 });
 
+const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MP4_BYTES = Uint8Array.from([0x00, 0x00, 0x00, 0x0c, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73]);
+
+/** Store a media artifact and its object, and return the path that downloads it. */
+async function seedMedia(
+  { stub, sessionName }: Awaited<ReturnType<typeof initSession>>,
+  type: "screenshot" | "video",
+  mimeType: string,
+  bytes: Uint8Array
+): Promise<string> {
+  const artifactId = `${type}-1`;
+  const objectKey = `sessions/${sessionName}/media/${artifactId}`;
+  await env.MEDIA_BUCKET.put(objectKey, bytes, { httpMetadata: { contentType: mimeType } });
+  await queryDO(
+    stub,
+    `INSERT INTO artifacts (id, type, url, metadata, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 1, 1)`,
+    artifactId,
+    type,
+    objectKey,
+    JSON.stringify({ objectKey, mimeType })
+  );
+  return `/sessions/${sessionName}/media/${artifactId}`;
+}
+
+describe("downloading a session's media with a token", () => {
+  it("returns a screenshot's exact bytes with sessions.read, and is refused without it", async () => {
+    const path = await seedMedia(
+      await initSession({ userId: OWNER }),
+      "screenshot",
+      "image/png",
+      PNG_BYTES
+    );
+
+    const download = await withToken(await issueToken(OWNER, ["sessions.read"]), path);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("Content-Type")).toBe("image/png");
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(PNG_BYTES);
+
+    await expectRefusal(
+      await withToken(await issueToken(OWNER, ["automations.read"]), path),
+      403,
+      "permission_required"
+    );
+  });
+
+  it("returns a recording, whole or by range", async () => {
+    const path = await seedMedia(
+      await initSession({ userId: OWNER }),
+      "video",
+      "video/mp4",
+      MP4_BYTES
+    );
+    const token = await issueToken(OWNER, ["sessions.read"]);
+
+    const whole = await withToken(token, path);
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("Content-Type")).toBe("video/mp4");
+    expect(new Uint8Array(await whole.arrayBuffer())).toEqual(MP4_BYTES);
+
+    const part = await SELF.fetch(`${BASE}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, Range: "bytes=4-7" },
+    });
+    expect(part.status).toBe(206);
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(MP4_BYTES.slice(4, 8));
+  });
+
+  it("does not serve an object stored outside the session's own media", async () => {
+    const session = await initSession({ userId: OWNER });
+    const path = await seedMedia(session, "screenshot", "image/png", PNG_BYTES);
+    const token = await issueToken(OWNER, ["sessions.read"]);
+    const ownKey = `sessions/${session.sessionName}/media/screenshot-1`;
+
+    for (const objectKey of [
+      "sessions/another-session/media/screenshot-1",
+      `sessions/${session.sessionName}/attachments/screenshot-1`,
+      `sessions/${session.sessionName}/media/../screenshot-1`,
+    ]) {
+      await env.MEDIA_BUCKET.put(objectKey, PNG_BYTES, {
+        httpMetadata: { contentType: "image/png" },
+      });
+      await queryDO(session.stub, "UPDATE artifacts SET url = ?", objectKey);
+      expect((await withToken(token, path)).status).toBe(404);
+    }
+
+    await queryDO(session.stub, "UPDATE artifacts SET url = ?", ownKey);
+    expect((await withToken(token, path)).status).toBe(200);
+  });
+
+  it.each(["off", "shadow", "on"] as const)(
+    "does not find another member's private session with teams enforcement %s",
+    async (mode) => {
+      const session = await initSession({ userId: OWNER });
+      const path = await seedMedia(session, "screenshot", "image/png", PNG_BYTES);
+      await env.DB.prepare("UPDATE sessions SET visibility = 'private' WHERE id = ?")
+        .bind(session.sessionName)
+        .run();
+
+      const outsider = await issueToken(OTHER, ["sessions.read"]);
+      expect((await withTokenIn(mode, outsider, path)).status).toBe(404);
+
+      // The session's owner still downloads it, so visibility is what hides it.
+      const owner = await withTokenIn(mode, await issueToken(OWNER, ["sessions.read"]), path);
+      expect(owner.status).toBe(200);
+      expect(new Uint8Array(await owner.arrayBuffer())).toEqual(PNG_BYTES);
+    }
+  );
+});
+
 describe("creating a session with a token", () => {
   it("creates a session owned by the token's owner, audited to the token", async () => {
     const token = await issueToken(OWNER, ["sessions.create"]);
 
     const response = await withToken(token, "/sessions", {
       method: "POST",
-      body: { title: "From a token" },
+      body: { title: "From a token", model: TEST_MODELS.default },
     });
     expect(response.status).toBe(201);
     const { sessionId } = await response.json<{ sessionId: string }>();
@@ -341,7 +416,7 @@ describe("creating a session with a token", () => {
     const selectionFor = async (grant: PermissionId[]) => {
       const response = await withToken(await issueToken(OWNER, grant), "/sessions", {
         method: "POST",
-        body: { title: "Memory", includePersonalMemories: true },
+        body: { title: "Memory", includePersonalMemories: true, model: TEST_MODELS.default },
       });
       expect(response.status).toBe(201);
       const { sessionId } = await response.json<{ sessionId: string }>();
@@ -355,17 +430,18 @@ describe("creating a session with a token", () => {
     ).toBe(OWNER);
   });
 
-  it("follows the workspace's provider policy for automated use", async () => {
-    await seedSubscriptionDefaultWithApiKeyForAutomation();
+  it("uses the provider's default connection like any other session", async () => {
+    await seedSubscriptionAndApiKeyDefault();
     const token = await issueToken(OWNER, ["sessions.create"]);
 
     const response = await withToken(token, "/sessions", {
       method: "POST",
-      body: { title: "Automated", harness: "claude", model: "anthropic/claude-sonnet-4-6" },
+      body: { title: "Automated", harness: "claude", model: TEST_MODELS.default },
     });
     expect(response.status).toBe(201);
     const { sessionId } = await response.json<{ sessionId: string }>();
-    // A token does not show that a person is present, so the subscription account is not used.
+    // The default connection is the API key, not the subscription account, for a token too:
+    // no row is written, and the default key is resolved when the sandbox starts.
     expect(
       await env.DB.prepare(
         `SELECT auth_mode, selection_source FROM session_model_provider_auth
@@ -373,11 +449,11 @@ describe("creating a session with a token", () => {
       )
         .bind(sessionId)
         .first()
-    ).toEqual({ auth_mode: "api_key", selection_source: "unattended_policy" });
+    ).toBeNull();
   });
 
-  it("refuses an explicit provider selection, which would bypass that policy", async () => {
-    await seedSubscriptionDefaultWithApiKeyForAutomation();
+  it("refuses an explicit provider selection, which an automated session may not pin", async () => {
+    await seedSubscriptionAndApiKeyDefault();
     const token = await issueToken(OWNER, ["sessions.create"]);
 
     const response = await withToken(token, "/sessions", {
@@ -385,7 +461,7 @@ describe("creating a session with a token", () => {
       body: {
         title: "Pinned account",
         harness: "claude",
-        model: "anthropic/claude-sonnet-4-6",
+        model: TEST_MODELS.default,
         providerSelections: {
           anthropic: { mode: "provider_account", accountId: SUBSCRIPTION_ACCOUNT_ID },
         },
@@ -431,7 +507,7 @@ describe("creating a session with a token", () => {
       joinPolicy: "invite_only",
     });
     const token = await issueToken(OWNER, ["sessions.create"]);
-    const body = { title: "Team work", teamId: team.id };
+    const body = { title: "Team work", teamId: team.id, model: TEST_MODELS.default };
 
     await expectRefusal(
       await withToken(token, "/sessions", { method: "POST", body }),
@@ -522,7 +598,12 @@ describe("prompting a session with a token", () => {
 
       const created = await withTokenIn(mode, token, "/sessions", {
         method: "POST",
-        body: { title: "Team hand-off", teamId: team.id, visibility: "team" },
+        body: {
+          title: "Team hand-off",
+          teamId: team.id,
+          visibility: "team",
+          model: TEST_MODELS.default,
+        },
       });
       expect(created.status).toBe(201);
       const { sessionId } = await created.json<{ sessionId: string }>();
@@ -608,6 +689,13 @@ describe("prompting a session with a token", () => {
     expect(await queryDO(stub, "SELECT id FROM messages")).toEqual([]);
   });
 });
+/** Everything a token needs to edit its owner's automations. */
+const EDIT_GRANT = [
+  "automations.manage.own",
+  "sessions.create",
+  "repositories.use",
+  "environments.use",
+] as const satisfies readonly PermissionId[];
 
 describe("automations with a token", () => {
   it("reads automations and their runs with automations.read", async () => {
@@ -630,6 +718,7 @@ describe("automations with a token", () => {
         instructions: "Triage new issues",
         scheduleCron: "0 9 * * *",
         scheduleTz: "UTC",
+        model: TEST_MODELS.default,
       },
     });
     expect(response.status).toBe(201);
@@ -660,6 +749,7 @@ describe("automations with a token", () => {
       instructions: "Run tests",
       scheduleCron: "0 9 * * *",
       scheduleTz: "UTC",
+      model: TEST_MODELS.default,
       environmentIds: ["env_token_target"],
     };
     const withoutUse = await issueToken(OWNER, ["automations.create", "sessions.create"]);
@@ -734,20 +824,81 @@ describe("automations with a token", () => {
     }
   );
 
+  it("edits its owner's automation, but no one else's", async () => {
+    await saveAutomation("auto-own", OWNER);
+    await saveAutomation("auto-other", OTHER);
+    const token = await issueToken(OWNER, [...EDIT_GRANT]);
+
+    const edited = await withToken(token, "/automations/auto-own", {
+      method: "PUT",
+      body: { name: "Renamed" },
+    });
+    expect(edited.status).toBe(200);
+    // Fields the request leaves out keep their values, and the owner still executes it.
+    expect(await new AutomationStore(env.DB).getById("auto-own")).toMatchObject({
+      name: "Renamed",
+      instructions: "Run tests",
+      schedule_cron: "0 9 * * *",
+      user_id: OWNER,
+    });
+
+    await expectRefusal(
+      await withToken(token, "/automations/auto-other", {
+        method: "PUT",
+        body: { name: "Renamed" },
+      }),
+      403,
+      "automation_action_denied"
+    );
+    expect(await new AutomationStore(env.DB).getById("auto-other")).toMatchObject({
+      name: "auto-other",
+    });
+  });
+
   it.each([
-    ["PUT", "/automations/auto-own", { name: "Renamed" }],
+    ["automations.manage.own", "automation_action_denied"],
+    ["sessions.create", "permission_required"],
+    ["repositories.use", "permission_required"],
+    ["environments.use", "permission_required"],
+  ] as const)(
+    "edits nothing when the token lacks %s, though its owner holds it",
+    async (withheld, code) => {
+      await saveAutomation("auto-own", OWNER);
+      const token = await issueToken(
+        OWNER,
+        EDIT_GRANT.filter((permission) => permission !== withheld)
+      );
+      await expectRefusal(
+        await withToken(token, "/automations/auto-own", {
+          method: "PUT",
+          body: { instructions: "Do something else" },
+        }),
+        403,
+        code
+      );
+      expect(await new AutomationStore(env.DB).getById("auto-own")).toMatchObject({
+        instructions: "Run tests",
+      });
+    }
+  );
+
+  it.each([
+    ["PATCH", "/automations/auto-own", { userId: OTHER }],
     ["DELETE", "/automations/auto-own", undefined],
     ["POST", "/automations/auto-own/pause", undefined],
     ["POST", "/automations/auto-own/resume", undefined],
     ["POST", "/automations/auto-own/regenerate-key", undefined],
   ] as const)(
-    "never rewrites, removes, or pauses an automation: %s %s",
+    "never reassigns, removes, or pauses an automation: %s %s",
     async (method, path, body) => {
       await saveAutomation("auto-own", OWNER);
       const token = await issueToken(OWNER, [
         "automations.read",
         "automations.manage.own",
         "automations.trigger.own",
+        "sessions.create",
+        "repositories.use",
+        "environments.use",
       ]);
       await expectRefusal(
         await withToken(token, path, { method, body }),

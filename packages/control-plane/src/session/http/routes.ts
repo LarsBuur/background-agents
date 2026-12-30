@@ -47,12 +47,11 @@ export interface SessionInternalRouteHandlers {
   archive: SessionInternalRouteHandler;
   unarchive: SessionInternalRouteHandler;
   expireDraft: SessionInternalRouteHandler;
+  expireSandbox: SessionInternalRouteHandler;
   mcpContext: SessionInternalRouteHandler;
   mcpClose: SessionInternalRouteHandler;
   verifySandboxToken: SessionInternalRouteHandler;
   sandboxBootstrap: SessionInternalRouteHandler;
-  openaiTokenRefresh: SessionInternalRouteHandler;
-  xaiTokenRefresh: SessionInternalRouteHandler;
   scmCredentials: SessionInternalRouteHandler;
   tunnelUrls: SessionInternalRouteHandler;
   spawnContext: SessionInternalRouteHandler;
@@ -125,6 +124,7 @@ export function createSessionInternalRoutes(
     { method: "POST", path: SessionInternalPaths.archive, handler: handlers.archive },
     { method: "POST", path: SessionInternalPaths.unarchive, handler: handlers.unarchive },
     { method: "POST", path: SessionInternalPaths.expireDraft, handler: handlers.expireDraft },
+    { method: "POST", path: SessionInternalPaths.expireSandbox, handler: handlers.expireSandbox },
     {
       method: "POST",
       path: SessionInternalPaths.verifySandboxToken,
@@ -134,16 +134,6 @@ export function createSessionInternalRoutes(
       method: "POST",
       path: SessionInternalPaths.sandboxBootstrap,
       handler: handlers.sandboxBootstrap,
-    },
-    {
-      method: "POST",
-      path: SessionInternalPaths.openaiTokenRefresh,
-      handler: handlers.openaiTokenRefresh,
-    },
-    {
-      method: "POST",
-      path: SessionInternalPaths.xaiTokenRefresh,
-      handler: handlers.xaiTokenRefresh,
     },
     {
       method: "POST",

@@ -2,15 +2,20 @@
 
 import { useState } from "react";
 import {
+  GITHUB_COMMAND_MAX_LENGTH,
   dedupeConditionsBySemanticKey,
+  githubEventSupportsCommitStatus,
   isGitHubConditionCompatible,
   triggerSources,
   TRIGGER_TYPE_TO_SOURCE,
   type AutomationEventSource,
-  type AutomationTriggerType,
   type TriggerCondition,
 } from "@open-inspect/shared/triggers";
-import { MAX_AUTOMATION_RETRIES } from "@open-inspect/shared/types/automations";
+import {
+  MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH,
+  MAX_AUTOMATION_CONCURRENT_RUNS,
+  MAX_AUTOMATION_RETRIES,
+} from "@open-inspect/shared/types/automations";
 import { Combobox, type ComboboxGroup } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -21,14 +26,30 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ChevronDownIcon } from "@/components/ui/icons";
+import { ChevronDownIcon, PlusIcon, TrashIcon } from "@/components/ui/icons";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ConditionBuilder } from "./condition-builder";
-import { CONDITION_LABELS } from "./condition-labels";
+import { conditionLabel } from "./condition-labels";
 import { CronPicker } from "./cron-picker";
 import { FieldDescription } from "./automation-form-field";
-import { TriggerTypeSelector } from "./trigger-type-selector";
-import type { AutomationFormMode, AutomationTriggerDraft } from "./automation-form-policy";
-import { transitionAutomationTriggerType } from "./automation-form-policy";
+import {
+  AUTOMATIC_TRIGGER_OPTIONS,
+  ON_DEMAND_TRIGGER,
+  TriggerTypeIcon,
+  triggerLabel,
+} from "./trigger-catalog";
+import type {
+  AutomationFormMode,
+  AutomationTriggerChoice,
+  AutomationTriggerDraft,
+} from "./automation-form-policy";
+import { transitionAutomationTriggerType, triggerChoiceOf } from "./automation-form-policy";
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -46,15 +67,11 @@ const COMMON_TIMEZONES = [
 ];
 const COMMON_SET = new Set(COMMON_TIMEZONES);
 const RETRY_OPTIONS = Array.from({ length: MAX_AUTOMATION_RETRIES + 1 }, (_, retries) => retries);
+const CONCURRENT_RUN_OPTIONS = Array.from(
+  { length: MAX_AUTOMATION_CONCURRENT_RUNS },
+  (_, index) => index + 1
+);
 const ALL_TIMEZONES = Intl.supportedValuesOf("timeZone");
-const TRIGGER_LABELS: Record<AutomationTriggerType, string> = {
-  schedule: "Schedule",
-  sentry: "Sentry Alert",
-  webhook: "Inbound Webhook",
-  github_event: "GitHub Event",
-  linear_event: "Linear Event",
-  slack_event: "Slack Message",
-};
 
 const toOption = (timezone: string) => ({
   value: timezone,
@@ -77,53 +94,106 @@ interface AutomationTriggerFieldsProps {
 
 interface AutomationTriggerConfigurationFieldsProps extends AutomationTriggerFieldsProps {
   eventTypeError: string;
+  githubCommandError: string;
   slackChannelError: string;
   slackBotAllowListError: string;
   conditionErrors: string[];
 }
 
-export function AutomationTriggerTypeField({
-  mode,
-  value,
-  onChange,
-}: AutomationTriggerFieldsProps) {
-  const changeTriggerType = (nextType: AutomationTriggerType) => {
-    onChange(transitionAutomationTriggerType(value, nextType));
+/**
+ * The Triggers section: the On demand row every automation has, plus the automatic trigger
+ * card. One automatic trigger per automation; picking another replaces it.
+ */
+export function AutomationTriggersSection(props: AutomationTriggerConfigurationFieldsProps) {
+  const { mode, value, onChange } = props;
+  const automatic = value.type !== "manual";
+  const canChange = mode === "create";
+  const choice = triggerChoiceOf(value);
+  const label = triggerLabel(choice);
+  const changeTriggerType = (nextChoice: AutomationTriggerChoice) => {
+    onChange(transitionAutomationTriggerType(value, nextChoice));
   };
 
   return (
-    <div>
-      <div
-        id="automation-trigger-type-label"
-        className="block text-sm font-medium text-foreground mb-1.5"
-      >
-        Trigger Type
-      </div>
-      {mode === "create" ? (
-        <>
-          <FieldDescription className="my-1">
-            Scheduled automations run once or on a repeating timer. Other types run when the
-            connected service sends an event (for example a GitHub webhook or Sentry alert).
-          </FieldDescription>
-          <TriggerTypeSelector
-            value={value.type}
-            onChange={changeTriggerType}
-            labelledBy="automation-trigger-type-label"
-          />
-        </>
-      ) : (
-        <>
-          <div className="text-sm text-muted-foreground px-3 py-2 border border-border-muted rounded-md bg-muted/30">
-            {TRIGGER_LABELS[value.type]}
-            <span className="text-xs ml-2">(cannot be changed)</span>
-          </div>
-          <FieldDescription>
-            Trigger type is fixed after the automation is created. Create a new automation to use a
-            different trigger.
-          </FieldDescription>
-        </>
+    <section aria-labelledby="automation-triggers-heading" className="space-y-3">
+      <h2 id="automation-triggers-heading" className="text-lg font-medium text-foreground">
+        Triggers
+      </h2>
+      {canChange && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" size="sm" className="gap-1.5">
+              {!automatic && <PlusIcon className="w-4 h-4" />}
+              {automatic ? "Change trigger" : "Add trigger"}
+              <ChevronDownIcon className="w-3.5 h-3.5 text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-72">
+            {AUTOMATIC_TRIGGER_OPTIONS.map((option) => (
+              <DropdownMenuItem
+                key={option.type}
+                disabled={option.comingSoon}
+                onSelect={() => changeTriggerType(option.type)}
+                className="items-start"
+              >
+                <TriggerTypeIcon type={option.type} className="mt-0.5 w-4 h-4 shrink-0" />
+                <span className="flex flex-col">
+                  <span className="text-foreground">{option.label}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {option.comingSoon ? "Coming soon" : option.description}
+                  </span>
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
-    </div>
+
+      <div
+        data-testid="automation-trigger-on-demand"
+        className="flex items-center gap-2 rounded-md border border-border-muted bg-card px-3 py-2.5 text-sm text-foreground"
+      >
+        <TriggerTypeIcon type="manual" className="w-4 h-4 shrink-0 text-muted-foreground" />
+        {ON_DEMAND_TRIGGER.label}
+        <span className="ml-auto text-xs text-muted-foreground">
+          {automatic ? "Also runs with Trigger Now" : "Runs only when started with Trigger Now"}
+        </span>
+      </div>
+
+      {automatic && (
+        <div
+          data-testid="automation-trigger-card"
+          className="rounded-md border border-border-muted bg-card"
+        >
+          <div className="flex items-center gap-2 px-3 py-2.5 text-sm font-medium text-foreground">
+            <TriggerTypeIcon type={choice} className="w-4 h-4 shrink-0 text-muted-foreground" />
+            {label}
+            {canChange && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="ml-auto"
+                aria-label={`Remove ${label} trigger`}
+                onClick={() => changeTriggerType("manual")}
+              >
+                <TrashIcon className="w-4 h-4" />
+              </Button>
+            )}
+          </div>
+          <div className="space-y-4 border-t border-border-muted p-3">
+            <AutomationTriggerConfigurationFields key={choice} {...props} />
+          </div>
+        </div>
+      )}
+
+      {!canChange && (
+        <FieldDescription>
+          Triggers are fixed after the automation is created. Duplicate it to use a different
+          trigger.
+        </FieldDescription>
+      )}
+    </section>
   );
 }
 
@@ -132,6 +202,7 @@ export function AutomationTriggerConfigurationFields({
   value,
   onChange,
   eventTypeError,
+  githubCommandError,
   slackChannelError,
   slackBotAllowListError,
   conditionErrors,
@@ -139,7 +210,9 @@ export function AutomationTriggerConfigurationFields({
   const [droppedConditions, setDroppedConditions] = useState<TriggerCondition[]>([]);
   const source = triggerSources.find((candidate) => candidate.triggerType === value.type);
   const eventTypes = source?.eventTypes ?? [];
-  const showEventTypeSelector = Boolean(source?.supportsEventTypes && eventTypes.length > 0);
+  const isGitHubCommand = value.githubCommand !== null;
+  const showEventTypeSelector =
+    !isGitHubCommand && Boolean(source?.supportsEventTypes && eventTypes.length > 0);
   const eventTypePlaceholder = source?.eventTypePlaceholder || "Select event type...";
   const isSchedule = value.type === "schedule";
 
@@ -255,6 +328,36 @@ export function AutomationTriggerConfigurationFields({
                   local time here).
                 </FieldDescription>
               </div>
+              <div>
+                <label
+                  htmlFor="automation-max-concurrent-runs"
+                  className="block text-sm font-medium text-foreground mb-1.5"
+                >
+                  Concurrent runs
+                </label>
+                <Select
+                  value={String(value.maxConcurrentRuns)}
+                  onValueChange={(maxConcurrentRuns) =>
+                    update({ maxConcurrentRuns: Number(maxConcurrentRuns) })
+                  }
+                >
+                  <SelectTrigger id="automation-max-concurrent-runs" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CONCURRENT_RUN_OPTIONS.map((runs) => (
+                      <SelectItem key={runs} value={String(runs)}>
+                        {runs === 1 ? "One at a time" : `Up to ${runs}`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  How many scheduled or manual runs of this automation may be in progress at once.
+                  At the limit, a scheduled run is skipped and Trigger Now is refused. Lowering it
+                  does not stop runs already in progress.
+                </FieldDescription>
+              </div>
             </>
           )}
           <div>
@@ -311,9 +414,38 @@ export function AutomationTriggerConfigurationFields({
             </SelectContent>
           </Select>
           <FieldDescription>
-            Only events of this type on the selected repository can start a run for this automation.
+            Only events of this type on a selected repository can start a run for this automation.
           </FieldDescription>
           {eventTypeError && <p className="mt-1 text-xs text-destructive">{eventTypeError}</p>}
+        </div>
+      )}
+
+      {isGitHubCommand && (
+        <div>
+          <label
+            htmlFor="automation-github-command"
+            className="block text-sm font-medium text-foreground mb-1.5"
+          >
+            Command
+          </label>
+          <Input
+            id="automation-github-command"
+            value={value.githubCommand ?? ""}
+            onChange={(event) => update({ githubCommand: event.target.value })}
+            placeholder="/custom-review"
+            maxLength={GITHUB_COMMAND_MAX_LENGTH}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <FieldDescription>
+            A comment on a pull request or issue in a selected repository starts a run when a line
+            of it begins with this command, such as /custom-review. The first 500 characters of the
+            comment, including anything written after the command, are shown to the agent after your
+            instructions. Commands are case sensitive.
+          </FieldDescription>
+          {githubCommandError && (
+            <p className="mt-1 text-xs text-destructive">{githubCommandError}</p>
+          )}
         </div>
       )}
 
@@ -340,6 +472,29 @@ export function AutomationTriggerConfigurationFields({
         </div>
       )}
 
+      {value.type === "github_event" && githubEventSupportsCommitStatus(value.eventType) && (
+        <div>
+          <label
+            htmlFor="automation-commit-status-context"
+            className="block text-sm font-medium text-foreground mb-1.5"
+          >
+            Commit status
+          </label>
+          <Input
+            id="automation-commit-status-context"
+            value={value.commitStatusContext}
+            onChange={(event) => update({ commitStatusContext: event.target.value })}
+            placeholder="open-inspect"
+            maxLength={MAX_AUTOMATION_COMMIT_STATUS_CONTEXT_LENGTH}
+          />
+          <FieldDescription>
+            Post a commit status with this name on the pull request&apos;s head commit: pending
+            while the run is in progress, then success or failure. Branch protection can require it.
+            Leave empty to post none. Requires the GitHub App&apos;s Commit statuses permission.
+          </FieldDescription>
+        </div>
+      )}
+
       {!isSchedule && TRIGGER_TYPE_TO_SOURCE[value.type] && (
         <fieldset className="m-0 min-w-0 border-0 p-0">
           <legend className="block text-sm font-medium text-foreground mb-1.5">
@@ -351,6 +506,7 @@ export function AutomationTriggerConfigurationFields({
             onChange={(conditions) => update({ conditions })}
             triggerSource={TRIGGER_TYPE_TO_SOURCE[value.type] as AutomationEventSource}
             eventType={value.eventType || undefined}
+            excludedTypes={isGitHubCommand ? ["text_match"] : undefined}
           />
           <FieldDescription>
             Optional filters on incoming events. When you add conditions, every condition must pass
@@ -360,8 +516,10 @@ export function AutomationTriggerConfigurationFields({
             <FieldDescription>
               <span role="status">
                 Removed{" "}
-                {droppedConditions.map(({ type }) => CONDITION_LABELS[type] || type).join(", ")} —
-                not available for this event type.
+                {droppedConditions
+                  .map(({ type }) => conditionLabel(type, TRIGGER_TYPE_TO_SOURCE[value.type]))
+                  .join(", ")}{" "}
+                — not available for this event type.
               </span>
             </FieldDescription>
           )}
@@ -374,6 +532,25 @@ export function AutomationTriggerConfigurationFields({
             <p className="mt-1 text-xs text-destructive">{slackChannelError}</p>
           )}
         </fieldset>
+      )}
+
+      {value.type === "github_event" && !isGitHubCommand && (
+        <label className="flex items-center justify-between gap-4">
+          <span>
+            <span className="block text-sm font-medium text-foreground">
+              Replace the run in progress
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              When a new event arrives for the same pull request, issue or workflow run while a run
+              is in progress, stop that run and start a new one. Otherwise the new event is skipped.
+            </span>
+          </span>
+          <Switch
+            aria-label="Replace the run in progress"
+            checked={value.cancelInProgress}
+            onCheckedChange={(checked) => update({ cancelInProgress: checked })}
+          />
+        </label>
       )}
 
       {value.type === "slack_event" && (

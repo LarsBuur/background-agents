@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react";
 import type { Environment } from "@open-inspect/shared/types/environments";
-import { MAX_AUTOMATION_REPOSITORIES } from "@open-inspect/shared/types/automations";
 import type { Repo } from "@/hooks/use-repos";
 import { useBranches } from "@/hooks/use-branches";
 import { NO_REPOSITORY_LABEL } from "@/lib/repo-label";
+import { cn } from "@/lib/utils";
 import { Combobox } from "@/components/ui/combobox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BoxIcon, BranchIcon, ChevronDownIcon, RepoIcon } from "@/components/ui/icons";
@@ -21,6 +21,8 @@ interface AutomationTargetPickerProps {
   loadingEnvironments: boolean;
   multiTargetAllowed: boolean;
   repositoryRequired: boolean;
+  /** Why the current selection cannot be submitted, or "". */
+  error: string;
 }
 
 function getTargetLabel({
@@ -29,14 +31,21 @@ function getTargetLabel({
   selectedRepoNames,
   selectedEnvironmentIds,
   loadingEnvironments,
+  allowNoRepository,
+  multipleSelectionEnabled,
 }: {
   repos: Repo[];
   environments: Environment[];
   selectedRepoNames: string[];
   selectedEnvironmentIds: string[];
   loadingEnvironments: boolean;
+  allowNoRepository: boolean;
+  multipleSelectionEnabled: boolean;
 }) {
   if (selectedRepoNames.length === 0 && selectedEnvironmentIds.length === 0) {
+    if (!allowNoRepository) {
+      return multipleSelectionEnabled ? "Select repositories" : "Select repository";
+    }
     return NO_REPOSITORY_LABEL;
   }
   if (selectedRepoNames.length === 1 && selectedEnvironmentIds.length === 0) {
@@ -72,14 +81,23 @@ function getTargetLabel({
 
 function getSelectionDescription({
   repositoryRequired,
+  multiTargetAllowed,
   multipleSelectionEnabled,
+  maxTargets,
 }: {
+  maxTargets: number;
   repositoryRequired: boolean;
+  multiTargetAllowed: boolean;
   multipleSelectionEnabled: boolean;
 }) {
+  if (repositoryRequired && multiTargetAllowed) {
+    return multipleSelectionEnabled
+      ? `Select up to ${maxTargets} repositories. Matching events on any selected repository start a run for that repository.`
+      : `Select one repository, or switch to Select Multiple to match events across up to ${maxTargets} repositories.`;
+  }
   if (repositoryRequired) return "Repository-scoped triggers need exactly one repository.";
   if (multipleSelectionEnabled) {
-    return `Select up to ${MAX_AUTOMATION_REPOSITORIES} repositories and environments combined. Each firing works on every selected repository in its own session and opens one session per selected environment's full workspace.`;
+    return `Select up to ${maxTargets} repositories and environments combined. Each firing works on every selected repository in its own session and opens one session per selected environment's full workspace.`;
   }
   return "Select no repository, one repository, or one environment.";
 }
@@ -92,11 +110,13 @@ export function AutomationTargetPicker({
   loadingEnvironments,
   multiTargetAllowed,
   repositoryRequired,
+  error,
 }: AutomationTargetPickerProps) {
   const {
     selectedRepoNames,
     selectedEnvironmentIds,
     targetCount,
+    maxTargets,
     usesSingleRepository,
     selectedRepository,
     multipleSelectionEnabled,
@@ -136,17 +156,23 @@ export function AutomationTargetPicker({
     );
   }, [environments, normalizedQuery, repositoryRequired]);
 
+  const allowNoRepository = !repositoryRequired;
   const label = getTargetLabel({
     repos,
     environments,
     selectedRepoNames,
     selectedEnvironmentIds,
     loadingEnvironments,
-  });
-  const description = getSelectionDescription({
-    repositoryRequired,
+    allowNoRepository,
     multipleSelectionEnabled,
   });
+  const description = getSelectionDescription({
+    maxTargets,
+    repositoryRequired,
+    multiTargetAllowed,
+    multipleSelectionEnabled,
+  });
+  const showingPlaceholder = !allowNoRepository && targetCount === 0;
 
   const closeAfterSingleSelection = () => {
     if (!multipleSelectionEnabled) setOpen(false);
@@ -175,18 +201,25 @@ export function AutomationTargetPicker({
               type="button"
               className="flex w-full items-center gap-2 rounded-sm border border-border bg-input px-3 py-2 text-sm text-foreground transition hover:border-foreground/20 focus-visible:border-ring focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
               aria-labelledby="automation-repository-configuration-label"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "automation-repository-configuration-error" : undefined}
             >
               {selectedEnvironmentIds.length > 0 && selectedRepoNames.length === 0 ? (
                 <BoxIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
               ) : (
                 <RepoIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
               )}
-              <span className="min-w-0 flex-1 truncate text-left">
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate text-left",
+                  showingPlaceholder && "text-muted-foreground"
+                )}
+              >
                 {loadingRepos && targetCount === 0 ? "Loading..." : label}
               </span>
               {multipleSelectionEnabled && targetCount > 1 && (
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  {targetCount}/{MAX_AUTOMATION_REPOSITORIES}
+                  {targetCount}/{maxTargets}
                 </span>
               )}
               <ChevronDownIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -204,10 +237,11 @@ export function AutomationTargetPicker({
               selectedRepoNames={selectedRepoNames}
               selectedEnvironmentIds={selectedEnvironmentIds}
               targetCount={targetCount}
+              maxTargets={maxTargets}
               loadingRepos={loadingRepos}
               multipleSelectionEnabled={multipleSelectionEnabled}
               multiTargetAllowed={multiTargetAllowed}
-              repositoryRequired={repositoryRequired}
+              allowNoRepository={allowNoRepository}
               onRepositoryToggle={(repoFullName) => {
                 toggleRepository(repoFullName);
                 closeAfterSingleSelection();
@@ -218,13 +252,25 @@ export function AutomationTargetPicker({
               }}
               onClearTargets={() => {
                 clearTargets();
-                if (!repositoryRequired) setOpen(false);
+                if (allowNoRepository) setOpen(false);
               }}
               onToggleSelectionMode={toggleSelectionMode}
+              onDone={() => {
+                setOpen(false);
+                setQuery("");
+              }}
             />
           </PopoverContent>
         </Popover>
         <FieldDescription>{description}</FieldDescription>
+        {error && (
+          <p
+            id="automation-repository-configuration-error"
+            className="mt-1 text-xs text-destructive"
+          >
+            {error}
+          </p>
+        )}
       </div>
 
       {usesSingleRepository && (

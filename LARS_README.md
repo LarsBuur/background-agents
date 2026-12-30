@@ -1,76 +1,51 @@
-# LARS_README — Operating notes for this fork
+# LARS_README: operating notes for this fork
 
-Personal notes on running Open-Inspect at https://agents.bandcizer.io. Not a contribution doc.
+Personal notes on running Open-Inspect at https://agents.dreamplan.io. Not a contribution doc.
 
 ## Deployment
 
-The Vercel project has **no GitHub integration** (`terraform/environments/production/web-vercel.tf`
-line 13 — `# No git_repository - deploy via CLI/CI instead of auto-deploy on push`). Pushing to
-`main` does **not** redeploy the web app.
-
-To deploy:
+Merging to `main` deploys nothing. Every deploy is manual, from the repo root on Node 24 with
+Terraform 1.17 or newer:
 
 ```bash
-export VERCEL_TOKEN=vcp_...
-./scripts/deploy-web.sh
+export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"
+npm ci
+scripts/deploy-dreamplan.sh
 ```
 
-The script reads `web_app_project_id` from terraform output and `vercel_team_id` from
-`terraform.tfvars`, then runs `vercel deploy --prod` from the repo root.
+The script backs up D1 to `~/dreamplan-backups`, runs `terraform apply` (which asks first), deploys
+the Workers and D1 migrations, then builds and deploys the Vercel web app. It stops at the first
+failure. To rerun part of it, name the steps: `scripts/deploy-dreamplan.sh workers web`.
 
-CI workflows do not run on this fork (it's a fork — GitHub Actions disabled by default). Everything
-is manual:
+`nvm use 24` alone may not be enough, because Homebrew's Node can come first in `PATH`. The script
+refuses to run on the wrong version.
 
-1. Edit code and Terraform config
-2. `cd terraform/environments/production && terraform apply` (deploys workers, Modal, updates Vercel
-   env vars)
-3. `./scripts/deploy-web.sh` (deploys the Next.js web app)
+## Settings
 
-## Allowed users
+Two gitignored files hold the settings, and both contain secrets:
 
-`terraform/environments/production/terraform.tfvars` → `allowed_users = "LarsBuur,timpihlbang"`.
-Edit and re-apply Terraform to change. The tfvars file is gitignored.
+- `terraform/environments/dreamplan/terraform.tfvars` has the infrastructure settings: API tokens,
+  Modal, the app name and the custom domain.
+- `deploy.env` has the Worker settings: sign-in, allowed users, bots and encryption keys. See
+  `scripts/cloudflare-deploy/deploy.env.example`.
 
-## Branding
+The app name, custom domain, deployment name and `enable_*_bot` values appear in both and must
+match. To change who can sign in, edit `ALLOWED_USERS` or `ALLOWED_EMAIL_DOMAINS` in `deploy.env`
+and run `scripts/deploy-dreamplan.sh workers`.
 
-`terraform.tfvars`:
-
-```hcl
-app_name       = "R2"
-app_short_name = "R2"
-```
-
-These propagate via the `APP_NAME` / `APP_SHORT_NAME` Terraform variables (added upstream in #594,
-#597) to the web UI (`NEXT_PUBLIC_APP_NAME`), Slack bot bindings, Linear bot, PR body footers, and
-outbound `User-Agent` headers. To change the brand: edit tfvars, `terraform apply`, then
-`./scripts/deploy-web.sh`.
+Model provider keys are in neither file. Connect them in the app under Settings > Model Providers.
 
 ## Upstream sync
 
-Origin = `LarsBuur/background-agents` (fork). Upstream = `ColeMurray/background-agents`.
+Origin is `LarsBuur/background-agents`. Upstream is `open-inspect/background-agents`.
 
-```bash
-git fetch upstream
-git merge upstream/main
-# resolve conflicts (typically in terraform/environments/production/*, slack-bot/src/index.ts)
-git push origin main
-./scripts/deploy-web.sh
-cd terraform/environments/production && terraform apply
-```
+Merge `upstream/main` on a branch and open a PR. Merge that PR with a merge commit, never a squash,
+or the next sync loses its common ancestor and conflicts everywhere. Commit the merge itself with
+`--no-verify`, since the pre-commit hook runs out of memory on large merges.
 
-Pre-commit hook (lint-staged → prettier/eslint) OOMs on large merges (157 files). For merge commits,
-use `git commit --no-verify` — the upstream code is already linted in upstream CI.
-
-## Why a deploy never auto-runs
-
-Two things to keep separate:
-
-- **Terraform** updates _which_ Vercel environment variables exist on the project (`APP_NAME`,
-  `ALLOWED_USERS`, etc.). Updating env vars in Vercel does **not** trigger a redeploy on its own.
-- **Vercel deploy** rebuilds the app with the current env-var values.
-
-After every change to env vars or app code, you need _both_ `terraform apply` _and_
-`./scripts/deploy-web.sh`.
+`terraform/environments/dreamplan` only wraps upstream's `modules/cloudflare-environment`. Keep
+fork-only resources there and leave the modules and `terraform/environments/production` as upstream
+has them. The one exception is the Cloudflare provider version in the module's `versions.tf`.
 
 ## Modal deploy gotcha (resolved)
 
@@ -114,7 +89,7 @@ session with zero history.
 
 ### The failure mode
 
-1. You open `https://agents.bandcizer.io/session/<id>`, agent does work, edits files in the sandbox.
+1. You open `https://agents.dreamplan.io/session/<id>`, agent does work, edits files in the sandbox.
 2. "Execution complete." Sandbox idle.
 3. After **10 minutes** (`SANDBOX_INACTIVITY_TIMEOUT_MS = 600000` in
    `packages/control-plane/src/types.ts:92`), Modal kills the sandbox. Sandbox FS is destroyed —
@@ -160,21 +135,13 @@ Don't try to revive it — better to use the simpler git-WIP-commit approach abo
 
 ## Useful IDs and URLs
 
-- Web URL: https://agents.bandcizer.io
-- Control plane: https://open-inspect-control-plane-bandcizer.workers.dev
+- Web URL: https://agents.dreamplan.io
+- Control plane: https://open-inspect-control-plane-dreamplan.wizflow.workers.dev
 - Modal app: `open-inspect` (workspace `larsbuur`)
 - Modal health: https://larsbuur--open-inspect-api-health.modal.run
-- Vercel project ID: `prj_if51KH58cyGwwzswRhZhoyXFSekU`
-- Vercel team ID: `team_b2ot2RHJh1f2fxuwLRt43m3O`
 
-Verification commands (also in `terraform output verification_commands`):
-
-```bash
-curl https://open-inspect-control-plane-bandcizer.workers.dev/health
-curl https://larsbuur--open-inspect-api-health.modal.run
-curl https://agents.bandcizer.io
-curl https://open-inspect-control-plane-bandcizer.workers.dev/sessions  # expect 401
-```
+`terraform -chdir=terraform/environments/dreamplan output verification_commands` prints health
+checks.
 
 ## Local scratch files
 

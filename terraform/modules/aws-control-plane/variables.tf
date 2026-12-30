@@ -126,6 +126,11 @@ variable "config" {
     condition     = !contains(keys(var.config), "CONTROL_PLANE_IMAGE")
     error_message = "config must not set CONTROL_PLANE_IMAGE; use control_plane_image_tag for the first boot, and a deploy for every value after it."
   }
+
+  validation {
+    condition     = !contains(keys(var.config), "WEB_IMAGE")
+    error_message = "config must not set WEB_IMAGE; the module creates it when `web` is set, and a deploy moves it after that."
+  }
 }
 
 variable "secret_names" {
@@ -145,7 +150,7 @@ variable "force_destroy_storage" {
 # ---------------------------------------------------------------------------
 
 variable "log_retention_days" {
-  description = "Retention on the CloudWatch log group the containers write to."
+  description = "Days the deployment keeps its logs: the CloudWatch log group the containers write to, and the S3 access logs of the media and backups buckets."
   type        = number
   default     = 30
 }
@@ -190,6 +195,23 @@ variable "github_deploy" {
 }
 
 # ---------------------------------------------------------------------------
+# Web app (optional)
+# ---------------------------------------------------------------------------
+
+variable "web" {
+  description = "Runs the web app on this instance, behind the same Caddy, instead of on Vercel or Cloudflare. Null leaves the web app where it is. `hostname` is the FQDN it answers on; it must differ from `hostname` and, like it, resolve to the Elastic IP before Caddy can obtain its certificate. Setting it also derives the control plane's WEB_APP_URL."
+  type = object({
+    hostname = string
+  })
+  default = null
+
+  validation {
+    condition     = var.web == null || try(lower(var.web.hostname) != lower(var.hostname), false)
+    error_message = "web.hostname must differ from hostname: the control plane and the web app both serve /api and cannot share a host."
+  }
+}
+
+# ---------------------------------------------------------------------------
 # DNS (optional; the module creates no records without a zone)
 # ---------------------------------------------------------------------------
 
@@ -224,16 +246,27 @@ variable "compose_plugin_sha256" {
 }
 
 variable "ec2_sandboxes" {
-  description = "EC2 sandboxes in this account (SANDBOX_PROVIDER=ec2; docs/EC2_SANDBOX_PROVIDER.md). Null creates nothing. `{}` creates the sandbox subnet, security group and instance profile, which the AMI build needs. Setting `ami_id` (built by `npm run sandbox:images -- build --provider ec2`) also grants the control plane its EC2 permissions and switches the deployment to the ec2 provider. `instance_type` overrides the provider's default for every sandbox. `subnet_cidr` overrides the sandbox subnet, which otherwise is `cidrsubnet(vpc_cidr, 8, 2)`; set it when `vpc_cidr` or `subnet_cidr` is customised."
+  description = "EC2 sandboxes in this account (SANDBOX_PROVIDER=ec2; docs/EC2_SANDBOX_PROVIDER.md). Null creates nothing. `{}` creates the sandbox subnet, security group and instance profile, which the AMI build needs. Setting `ami_id` (built by `npm run sandbox:images -- build --provider ec2`) also grants the control plane its EC2 permissions and switches the deployment to the ec2 provider. `instance_type` overrides the provider's default for every sandbox. `subnet_cidr` overrides the sandbox subnet, which otherwise is `cidrsubnet(vpc_cidr, 8, 2)`; set it when `vpc_cidr` or `subnet_cidr` is customised. `retention_ms` and `unattended_retention_ms` override how long a stopped sandbox is kept before it is deleted; the second covers automation, GitHub bot, archived and cancelled sessions."
   type = object({
-    ami_id        = optional(string)
-    instance_type = optional(string)
-    subnet_cidr   = optional(string)
+    ami_id                  = optional(string)
+    instance_type           = optional(string)
+    subnet_cidr             = optional(string)
+    retention_ms            = optional(number)
+    unattended_retention_ms = optional(number)
   })
   default = null
 
   validation {
     condition     = var.ec2_sandboxes == null || try(var.ec2_sandboxes.ami_id == null || can(regex("^ami-[0-9a-f]+$", var.ec2_sandboxes.ami_id)), false)
     error_message = "ec2_sandboxes.ami_id must be an AMI id (ami-...)."
+  }
+
+  # The control plane replaces a value below MIN_SANDBOX_RETENTION_MS or above Number.MAX_SAFE_INTEGER with its default.
+  validation {
+    condition = alltrue([
+      for ms in [try(var.ec2_sandboxes.retention_ms, null), try(var.ec2_sandboxes.unattended_retention_ms, null)] :
+      ms == null || try(ms >= 60000 && ms <= 9007199254740991 && floor(ms) == ms, false)
+    ])
+    error_message = "ec2_sandboxes.retention_ms and unattended_retention_ms must be whole numbers from 60000 to 9007199254740991."
   }
 }

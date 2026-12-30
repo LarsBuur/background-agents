@@ -1,12 +1,12 @@
 {
-  "runtimeVersion": "v82-fork-managed-mcp",
-  "generation": 82,
+  "runtimeVersion": "v85-claude-5-6",
+  "generation": 85,
   "minimumCompatibleGeneration": 62,
   "minimumPreservationGeneration": 71,
-  "minimumRebuildGeneration": 82,
+  "minimumRebuildGeneration": 85,
   "harnessMinimumGeneration": {
-    "claude": 81,
-    "opencode": 76,
+    "claude": 85,
+    "opencode": 85,
     "codex": 79
   }
 }

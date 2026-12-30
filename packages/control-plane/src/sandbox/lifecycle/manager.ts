@@ -4,6 +4,7 @@ import {
   resolveRuntimeMcpServers,
   type PersonalMcpWithheldCode,
 } from "../../mcp/runtime-config";
+import { floorProvidersInEnv, omitProviderEnv } from "../../image-builds/model";
 import { SANDBOX_RUNTIME_VERSION } from "../runtime-manifest";
 import type { HarnessId } from "@open-inspect/shared/harnesses";
 import type {
@@ -35,6 +36,7 @@ import {
   type SandboxRow,
   type SessionRow,
 } from "../../session/types";
+import { stateDiscardedWarning } from "../../session/session-warnings";
 import {
   PrebuiltImageUnavailableError,
   SandboxProviderError,
@@ -89,6 +91,8 @@ import type {
   SandboxAlarmResult,
   SandboxCheckpointFollowUp,
   SandboxCheckpointOutcome,
+  SandboxExpiry,
+  SandboxExpiryOutcome,
   SandboxStartupDecision,
   SandboxWorkAdmission,
   SandboxPushAdmission,
@@ -116,6 +120,7 @@ import {
   type WatchdogContext,
   type WatchdogEffectsDependencies,
 } from "./watchdog-effects";
+import { DEFAULT_SANDBOX_RETENTION_CONFIG, type SandboxRetentionConfig } from "./retention";
 export type { SandboxGeneration, SandboxAlarmResult } from "./ports";
 
 export type { AlarmScheduler } from "../../platform-ports";
@@ -177,6 +182,8 @@ export interface SandboxShutdownLifecycle extends VmStartupReconciliationShutdow
   handleAlarm(allowCaptureRetry?: boolean): Promise<"continue" | "hold_watchdogs">;
   /** Applies an already-authorized recovery choice; only explicit restore releases a saved pause. */
   recover(action: ShutdownRecoveryAction): Promise<void>;
+  /** Forgets a stopped sandbox once its retention ends; the caller deletes it. */
+  expireStopped(providerObjectId: string, retention: SandboxRetentionConfig): SandboxExpiryOutcome;
   /** Returns the safe public projection, excluding private provider handles and recovery receipts. */
   snapshot(): SandboxShutdownState | null;
 }
@@ -374,6 +381,7 @@ export interface SandboxLifecycleConfig extends AlarmPolicyConfig, SandboxLaunch
   resumeQueuedWork?: () => Promise<void>;
   circuitBreaker: CircuitBreakerConfig;
   spawn: SpawnConfig;
+  retention: SandboxRetentionConfig;
   controlPlaneUrl: string;
   /** Every server a launch resolved; `withheld` names why its personal ones stayed out. */
   recordMcpServers?: (
@@ -399,6 +407,7 @@ export const DEFAULT_LIFECYCLE_CONFIG: Omit<SandboxLifecycleConfig, "controlPlan
   heartbeat: DEFAULT_HEARTBEAT_CONFIG,
   connectingTimeout: DEFAULT_CONNECTING_TIMEOUT_CONFIG,
   bootBudget: DEFAULT_BOOT_BUDGET_CONFIG,
+  retention: DEFAULT_SANDBOX_RETENTION_CONFIG,
 };
 
 function buildSandboxIdForSession(session: SessionRow, now: number): string {
@@ -444,6 +453,7 @@ export class SandboxLifecycleManager
     SandboxLifecycle,
     SandboxReadiness,
     SandboxCancellation,
+    SandboxExpiry,
     SandboxAttachment,
     SandboxAlarm
 {
@@ -836,10 +846,8 @@ export class SandboxLifecycleManager
           event: "sandbox.state_discarded",
         });
         try {
-          this.config.recordWarning?.(
-            "A fresh sandbox was requested without restoring the previous state. Uncommitted changes and earlier conversation context will not be carried over.",
-            `sandbox-state-discarded:${replaced.sandboxId}:${replaced.createdAt}`
-          );
+          const { message, eventId } = stateDiscardedWarning(replaced);
+          this.config.recordWarning?.(message, eventId);
         } catch (error) {
           this.log.warn("Could not record sandbox continuity warning", {
             event: "sandbox.state_discarded_notice_failed",
@@ -869,7 +877,13 @@ export class SandboxLifecycleManager
         this.launchContext.resolveRepositories(session);
       const imageScope = resolveImageBuildScope(session, repositories);
       const selectedImage = imageScope
-        ? await this.launchContext.lookupImageBuildForSpawn(imageScope, repositories, agent.harness)
+        ? await this.launchContext.lookupImageBuildForSpawn(
+            imageScope,
+            repositories,
+            agent.harness,
+            agent.provider,
+            floorProvidersInEnv(userEnvVars)
+          )
         : null;
 
       const prebuiltImageId: string | null = selectedImage?.providerImageId ?? null;
@@ -1212,8 +1226,27 @@ export class SandboxLifecycleManager
 
       await this.stopPriorProviderSandbox();
 
-      const userEnvVars = await this.launchContext.getUserEnvVars();
+      const launchEnvVars = await this.launchContext.getUserEnvVars();
       const agent = this.launchContext.resolveAgent(session);
+      // The snapshot's runtime is fixed. A provider newer than it cannot work: for the session's
+      // own model provider, hold (keeping the snapshot); for any other, leave its credentials out
+      // of the env so the old runtime does not hand them to repo hooks.
+      const tooNew = floorProvidersInEnv(launchEnvVars).filter(
+        (provider) => !isSnapshotRuntimeCompatible(snapshotRuntimeVersion, [provider])
+      );
+      if (tooNew.includes(agent.provider)) {
+        throw new Error(
+          `Saved sandbox runtime ${snapshotRuntimeVersion} is too old for ${agent.provider}`
+        );
+      }
+      const userEnvVars = omitProviderEnv(launchEnvVars, tooNew);
+      if (tooNew.length > 0) {
+        this.log.info("Omitted provider credentials the snapshot runtime cannot use", {
+          event: "sandbox.restore_provider_env_omitted",
+          providers: tooNew,
+          snapshot_runtime_version: snapshotRuntimeVersion,
+        });
+      }
 
       const { repositories, fields: repositoryFields } =
         this.launchContext.resolveRepositories(session);
@@ -2148,6 +2181,11 @@ export class SandboxLifecycleManager
    */
   async preserveForArchive(): Promise<void> {
     await this.shutdown.requestShutdown("session_archived");
+  }
+
+  expireStoppedSandbox(providerObjectId: string): SandboxExpiryOutcome {
+    if (this.isSpawning() || this.providerStartupPending) return "in_use";
+    return this.shutdown.expireStopped(providerObjectId, this.config.retention);
   }
 
   onRefusedReconnect(): "retry" | "exit" {

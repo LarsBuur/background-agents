@@ -161,6 +161,7 @@ export function readSettings(env) {
     workerSubdomain: required("CLOUDFLARE_WORKER_SUBDOMAIN").trim(),
     zoneId: trimmed("CLOUDFLARE_ZONE_ID"),
     customDomain: trimmed("CLOUDFLARE_CUSTOM_DOMAIN"),
+    vercelCustomDomain: trimmed("VERCEL_CUSTOM_DOMAIN"),
     r2MediaBucketName: trimmed("R2_MEDIA_BUCKET_NAME"),
     webPlatform: trimmed("WEB_PLATFORM"),
     sandboxProvider: trimmed("SANDBOX_PROVIDER"),
@@ -306,6 +307,13 @@ function validate(s, errors) {
   fail(
     s.customDomain === "" || d.customDomainEnabled,
     'CLOUDFLARE_CUSTOM_DOMAIN is set but would be silently ignored: it requires WEB_PLATFORM = "cloudflare" and a non-empty CLOUDFLARE_ZONE_ID.'
+  );
+
+  // Fork: Terraform attaches this domain to the Vercel project; sign-in needs it too.
+  fail(
+    s.vercelCustomDomain === "" ||
+      (s.webPlatform === "vercel" && HOSTNAME.test(s.vercelCustomDomain)),
+    'VERCEL_CUSTOM_DOMAIN must be a bare hostname such as "app.example.com" and requires WEB_PLATFORM = "vercel".'
   );
 
   // Sign-in providers and admission (were checks.tf gates)
@@ -576,7 +584,7 @@ export function urls(s) {
     webAppUrl:
       s.webPlatform === "cloudflare"
         ? `https://${webCloudflareHost}`
-        : `https://open-inspect-${s.deploymentName}.vercel.app`,
+        : `https://${s.vercelCustomDomain || `open-inspect-${s.deploymentName}.vercel.app`}`,
     linearBotUrl: `https://${names.linearBot}.${s.workerSubdomain}.workers.dev`,
   };
 }

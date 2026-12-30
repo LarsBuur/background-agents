@@ -4,12 +4,10 @@ terraform {
   required_providers {
     cloudflare = {
       source = "cloudflare/cloudflare"
-      # Pin below 5.20.0: that release regressed cloudflare_worker observability
-      # to emit observability.traces.propagation_policy, which fails with
-      # "propagation_policy requires the trace propagation feature to be enabled"
-      # (403, code 100342) on accounts without that feature.
-      # See cloudflare/terraform-provider-cloudflare#7177.
-      version = ">= 5.16, < 5.20.0"
+      # Fork: upstream pins below 5.20.0 because that release cannot create Workers on
+      # some accounts (cloudflare/terraform-provider-cloudflare#7177). Dreamplan's state
+      # was written by 5.22.0, which older providers cannot read. Its lock file pins the version.
+      version = ">= 5.16"
     }
     vercel = {
       source  = "vercel/vercel"

@@ -209,6 +209,19 @@ test("only the enabled OAuth pairs reach the control plane", () => {
   );
 });
 
+test("a Vercel custom domain becomes the web app URL", () => {
+  const { vars } = worker(
+    plan({ VERCEL_CUSTOM_DOMAIN: "agents.example.com" }),
+    "control-plane"
+  ).wrangler;
+  assert.equal(vars.WEB_APP_URL, "https://agents.example.com");
+  rejects({ VERCEL_CUSTOM_DOMAIN: "https://agents.example.com" }, /VERCEL_CUSTOM_DOMAIN/);
+  rejects(
+    { VERCEL_CUSTOM_DOMAIN: "agents.example.com", WEB_PLATFORM: "cloudflare" },
+    /VERCEL_CUSTOM_DOMAIN/
+  );
+});
+
 test("a custom domain needs the Cloudflare web platform and a zone", () => {
   rejects({ CLOUDFLARE_CUSTOM_DOMAIN: "app.example.com" }, /would be silently ignored/);
   rejects(

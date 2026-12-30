@@ -20,6 +20,8 @@ env:
 jobs:
   deploy:
     name: Deploy to Vercel
+    # Fork: deploys are manual (scripts/deploy-dreamplan.sh); this stays off unless the variable is set.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || vars.FORK_AUTO_DEPLOY == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -1,5 +1,5 @@
 import { DEFAULT_HARNESS, type HarnessId } from "@open-inspect/shared/harnesses";
-import type { SessionMemorySelection } from "../memory/types";
+import type { SessionMemoryPin } from "../memory/types";
 import {
   type PullRequestSummary,
   type SessionReadAction,
@@ -41,10 +41,16 @@ import {
   type ListSessionInboxSnapshotResult,
 } from "./session-inbox-store";
 import { INACTIVE_SESSION_STATUS_SQL } from "@open-inspect/shared/types/session-activity";
-import { readStateFromRow, unreadSql, type ViewerReadStateRow } from "./session-read-state";
-import { parseSessionRow, toSessionFields as toEntry, type SessionRow } from "./session-row";
+import { readStateFromRow, unreadSql, viewerReadStateRowSchema } from "./session-read-state";
+import {
+  parseSessionRow,
+  sessionRowSchema,
+  toSessionFields as toEntry,
+  type SessionRow,
+} from "./session-row";
 import { SessionAuditStore } from "./session-audit";
 import type { SqlDatabase, SqlStatement } from "./sql-database";
+import { z } from "zod";
 
 const CHILD_ADMISSION_LEASE_TTL_MS = 5 * 60 * 1000;
 
@@ -59,6 +65,8 @@ export interface ChildAdmissionLease {
  * descendant CTE run away; spawn-time depth caps keep real trees far below it.
  */
 const MAX_DESCENDANT_DEPTH = 10;
+
+const viewerSessionRowSchema = z.intersection(sessionRowSchema, viewerReadStateRowSchema);
 
 /**
  * One member of a session's repository set — the identity subset of the
@@ -121,8 +129,10 @@ export interface SessionEntry {
 
 /** Declarative fields used only when creating a session index row. */
 export interface CreateSessionCommand extends SessionEntry {
+  /** The GitHub bot started this session to submit a PR review; see {@link SessionIndexStore.isGitHubReview}. */
+  githubReview?: boolean;
   /** Memory selection to pin atomically with the session row. */
-  memory?: Pinned<SessionMemorySelection>;
+  memory?: SessionMemoryPin;
   /** Managed-skill manifest to pin atomically with the session row. */
   managedSkills?: Pinned<SessionSkillManifestInput>;
   /** Complete immutable model-provider authentication snapshot. */
@@ -152,8 +162,6 @@ export interface ListSessionsResult {
   sessions: SessionEntry[];
   hasMore: boolean;
 }
-
-type ViewerSessionRow = SessionRow & ViewerReadStateRow;
 
 function toProviderAuth(row: SessionModelProviderAuthRow): SessionModelProviderAuthInput {
   const auth = sessionModelProviderAuthSchema.parse({
@@ -235,8 +243,8 @@ export class SessionIndexStore {
 
     const sessionStmt = this.db
       .prepare(
-        `INSERT INTO sessions (id, title, repo_owner, repo_name, harness, model, reasoning_effort, base_branch, status, parent_session_id, root_session_id, spawn_source, spawn_depth, automation_id, automation_run_id, scm_login, user_id, environment_id, created_at, updated_at, owner_team_id, visibility)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN ? ELSE (SELECT root_session_id FROM sessions WHERE id = ?) END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO sessions (id, title, repo_owner, repo_name, harness, model, reasoning_effort, base_branch, status, parent_session_id, root_session_id, spawn_source, spawn_depth, automation_id, automation_run_id, scm_login, user_id, environment_id, created_at, updated_at, owner_team_id, visibility, github_review)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN ? ELSE (SELECT root_session_id FROM sessions WHERE id = ?) END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         session.id,
@@ -262,7 +270,8 @@ export class SessionIndexStore {
         session.createdAt,
         session.updatedAt,
         session.ownerTeamId,
-        session.visibility
+        session.visibility,
+        session.githubReview ? 1 : 0
       );
 
     const repositoryStmts = (session.repositories ?? []).map((repo, position) =>
@@ -455,6 +464,20 @@ export class SessionIndexStore {
     return row ? toEntry(row) : null;
   }
 
+  /**
+   * Whether the GitHub bot created this session to submit a pull request review
+   * (a review request or auto-review), not to answer a PR comment or review
+   * thread. Written once at creation from the bot's service-authenticated
+   * request and never updated, so nothing a sandbox does can change it.
+   */
+  async isGitHubReview(id: string): Promise<boolean> {
+    const row = await this.db
+      .prepare("SELECT github_review FROM sessions WHERE id = ?")
+      .bind(id)
+      .first<{ github_review: number }>();
+    return row?.github_review === 1;
+  }
+
   async getByIds(sessionIds: readonly string[]): Promise<ReadonlyMap<string, SessionEntry>> {
     const result = new Map<string, SessionEntry>();
     const uniqueIds = [...new Set(sessionIds)];
@@ -569,23 +592,25 @@ export class SessionIndexStore {
              ORDER BY paged_sessions.updated_at DESC, paged_sessions.id DESC`
           )
           .bind(...pageParams, viewerUserId)
-          .all<ViewerSessionRow>()
+          .all<unknown>()
       : await this.db
           .prepare(pageSql)
           .bind(...pageParams)
-          .all<SessionRow>();
+          .all<unknown>();
 
-    const rows = result.results || [];
-    const sessions = await this.attachListMetadata(
-      rows.slice(0, limit).map((row) => ({
-        ...toEntry(row),
-        ...(viewerUserId ? { readState: readStateFromRow(row as ViewerSessionRow) } : {}),
-      }))
-    );
+    const rawRows = result.results ?? [];
+    const pageRows = rawRows.slice(0, limit);
+    const entries = viewerUserId
+      ? z
+          .array(viewerSessionRowSchema)
+          .parse(pageRows)
+          .map((row) => ({ ...toEntry(row), readState: readStateFromRow(row) }))
+      : z.array(sessionRowSchema).parse(pageRows).map(toEntry);
+    const sessions = await this.attachListMetadata(entries);
 
     return {
       sessions,
-      hasMore: rows.length > limit,
+      hasMore: rawRows.length > limit,
     };
   }
 
@@ -731,8 +756,12 @@ export class SessionIndexStore {
          WHERE sessions.id = ?`
       )
       .bind(userId, sessionId)
-      .first<ViewerReadStateRow>();
-    return row ? readStateFromRow(row) : null;
+      .first<unknown>();
+    if (!row) return null;
+
+    const parsed = viewerReadStateRowSchema.safeParse(row);
+    if (!parsed.success) throw new Error("Malformed persisted session read-state row");
+    return readStateFromRow(parsed.data);
   }
 
   async updateTitle(id: string, title: string, updatedAt: number): Promise<boolean> {

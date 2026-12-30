@@ -22,11 +22,7 @@ import { UserStore } from "../db/user-store";
 import { createLogger } from "../logger";
 import { SessionInternalPaths } from "../session/contracts";
 import type { EnqueuePromptRequest } from "../session/enqueue-prompt-contract";
-import {
-  parseAuthorId,
-  resolveGitHubEnrichmentForRequest,
-  type GitHubEnrichment,
-} from "../session/identity";
+import { resolveGitHubEnrichmentForRequest, type GitHubEnrichment } from "../session/identity";
 import type { Env } from "../types";
 import { error, json, GITHUB_USER_OR_SERVICE_ROUTE, requireSession } from "./shared";
 import { parseJsonBody } from "./body";
@@ -69,6 +65,11 @@ export async function handleSessionPrompt(
   }
   const body = bodyResult.data;
 
+  // Uploading an attachment refuses tokens, so a token has none of its own to reference; an id it
+  // names could only be someone else's upload.
+  if (ctx.principal?.kind === "personal-access-token" && body.attachments !== undefined) {
+    return error("Attachments are not accepted from personal access tokens", 400);
+  }
   const attachments = validateAttachments(body.attachments);
   if (attachments instanceof Response) return attachments;
 
@@ -86,7 +87,7 @@ export async function handleSessionPrompt(
   // anonymous. callbackContext is a completion notification channel — only
   // the bots that own callbacks may attach one.
   const authorId = enforcement.enforced.participantUserId ?? "anonymous";
-  let canonicalUserId = enforcement.enforced.canonicalUserId ?? undefined;
+  const canonicalUserId = enforcement.enforced.canonicalUserId ?? undefined;
   if (callbackContext === undefined && body.callbackContext !== undefined) {
     logger.warn("Dropped callbackContext from unauthorized principal", {
       event: "identity.callback_context_dropped",
@@ -96,38 +97,25 @@ export async function handleSessionPrompt(
   }
 
   let enrichment: GitHubEnrichment | undefined;
-  const parsed = parseAuthorId(authorId);
-  if (authorId !== "anonymous") {
-    const userStore = new UserStore(ctx.db);
-    let userId: string | undefined;
-    try {
-      if (parsed) {
-        const identity = await userStore.getIdentity(parsed.provider, parsed.providerUserId);
-        userId = identity?.userId;
-      } else {
-        userId = (await userStore.getUserById(authorId))?.id;
-      }
-    } catch (e) {
-      logger.warn("Failed to resolve prompt author identity", {
-        error: e instanceof Error ? e : String(e),
-        authorId,
-      });
-    }
-    if (userId) {
-      canonicalUserId = userId;
-      enrichment =
-        (await resolveGitHubEnrichmentForRequest(
-          userStore,
-          userId,
-          await resolveGitHubCredentialAuthority(ctx, request.headers)
-        )) ?? undefined;
-    }
+  if (canonicalUserId) {
+    enrichment =
+      (await resolveGitHubEnrichmentForRequest(
+        new UserStore(ctx.db),
+        canonicalUserId,
+        await resolveGitHubCredentialAuthority(ctx, request.headers)
+      )) ?? undefined;
   }
 
   const promptRequest = {
     content: body.content,
     authorId,
     canonicalUserId,
+    mcpEligible:
+      !!canonicalUserId &&
+      (ctx.principal?.kind === "user" ||
+        (ctx.principal?.kind === "service" &&
+          ctx.principal.service === "slack-bot" &&
+          !!ctx.principal.actor)),
     source: body.source || "web",
     model: body.model,
     reasoningEffort: body.reasoningEffort,
@@ -176,6 +164,7 @@ sessionPromptRoutes.post(
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
     authorization: requireSession("collaborate"),
+    personalAccessTokens: "accept",
   }),
   (c) => dispatchSession(c, handleSessionPrompt)
 );

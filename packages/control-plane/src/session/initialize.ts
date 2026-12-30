@@ -1,5 +1,5 @@
 import type { HarnessId } from "@open-inspect/shared/harnesses";
-import type { SessionMemorySelection } from "../memory/types";
+import type { SessionMemoryPin } from "../memory/types";
 import type { Env } from "../types";
 import type { RequestContext } from "../routes/shared";
 import type { SpawnSource } from "@open-inspect/shared/types/sessions";
@@ -85,8 +85,10 @@ export interface SessionInitInput {
   spawnDepth?: number;
   automationId?: string | null;
   automationRunId?: string | null;
+  /** The GitHub bot started this session to submit a PR review; see `SessionIndexStore.isGitHubReview`. */
+  githubReview?: boolean;
   /** Memory selection, resolved for a root session or copied from the parent. */
-  memory: Pinned<SessionMemorySelection>;
+  memory: SessionMemoryPin;
   /** Managed skills, resolved for a root session or copied from the parent. */
   managedSkills: Pinned<SessionSkillManifestInput>;
   /** Complete, immutable provider routing snapshot resolved by the caller. */
@@ -191,6 +193,7 @@ export async function initializeSession(
     spawnDepth: input.spawnDepth,
     automationId: input.automationId,
     automationRunId: input.automationRunId,
+    githubReview: input.githubReview,
     scmLogin: input.scmLogin || null,
     userId: input.platformUserId,
     ownerTeamId: input.ownerTeamId,

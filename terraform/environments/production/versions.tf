@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.14.0"
+  required_version = ">= 1.17.0"
 
   required_providers {
     cloudflare = {
@@ -13,7 +13,7 @@ terraform {
     }
     vercel = {
       source  = "vercel/vercel"
-      version = "~> 2.0"
+      version = "~> 5.33"
     }
     null = {
       source  = "hashicorp/null"

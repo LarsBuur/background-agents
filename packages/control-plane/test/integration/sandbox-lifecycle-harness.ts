@@ -1,3 +1,4 @@
+import { TEST_MODELS } from "@open-inspect/shared/models";
 import type { SessionDO } from "../../src/cloudflare/durable-object";
 import {
   DEFAULT_LIFECYCLE_CONFIG,
@@ -45,11 +46,12 @@ export function realLifecycleHarness(
   const queueAdmissions: string[] = [];
   const log = createLogger("retention-test");
   const transaction = <T>(operation: () => T) => durableState.storage.transactionSync(operation);
+  const events = new EventRepository(durableState.storage.sql, transaction);
   const messages = new MessageRepository(
     durableState.storage.sql,
     transaction,
     new SessionAttachmentRepository(durableState.storage.sql),
-    new EventRepository(durableState.storage.sql, transaction)
+    events
   );
   const failures = new MessageFailureService(
     {
@@ -95,6 +97,7 @@ export function realLifecycleHarness(
     session: sessions,
     messages,
     failures,
+    events,
     messenger: {
       broadcast: (message: object) => {
         options.onAnnouncement?.(message);
@@ -132,7 +135,7 @@ export function realLifecycleHarness(
     {
       ...DEFAULT_LIFECYCLE_CONFIG,
       controlPlaneUrl: "https://control-plane.test",
-      model: "anthropic/claude-sonnet-4-5",
+      model: TEST_MODELS.default,
       recordWarning: (message: string, eventId: string) =>
         recordSessionWarning(
           new EventRepository(durableState.storage.sql, (operation) =>

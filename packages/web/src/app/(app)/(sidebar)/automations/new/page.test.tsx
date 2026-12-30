@@ -6,18 +6,29 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import * as matchers from "@testing-library/jest-dom/matchers";
 import type { ReactNode } from "react";
-import { DEFAULT_MODEL } from "@open-inspect/shared/models";
+import { DEFAULT_MODEL, TEST_MODELS } from "@open-inspect/shared/models";
 import { MAX_AUTOMATION_NAME_LENGTH } from "@open-inspect/shared/types/automations";
 import NewAutomationPage from "./page";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
 import { invalidateAutomationCache } from "@/lib/automation-cache";
+
+/** The Team field, opening the folded sharing section it lives in when needed. */
+function teamCombobox() {
+  const toggle = screen.getByRole("button", { name: "Collaboration & sharing" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  return screen.getByRole("combobox", { name: "Team" });
+}
 
 expect.extend(matchers);
 afterEach(cleanup);
 
 // Mutable per-test inputs (vi.mock factories are hoisted, so they close over these).
 let search = "";
-let enabledModelsValue: string[] = [DEFAULT_MODEL, "anthropic/claude-opus-4-8", "openai/gpt-5.5"];
+let enabledModelsValue: string[] = [
+  DEFAULT_MODEL,
+  "anthropic/claude-opus-4-8",
+  TEST_MODELS.reasoning,
+];
 let canCreate = true;
 let sourceAutomation: Record<string, unknown> | null = null;
 let sourcesById: Record<string, Record<string, unknown>> = {};
@@ -126,7 +137,7 @@ vi.mock("@/hooks/use-enabled-models", () => ({
     enabledModelOptions: [
       {
         category: "Anthropic",
-        models: [{ id: DEFAULT_MODEL, name: "Claude Sonnet 4.6", description: "" }],
+        models: [{ id: DEFAULT_MODEL, name: "Claude Sonnet 5.5", description: "" }],
       },
     ],
     loading: false,
@@ -141,7 +152,7 @@ vi.mock("@/components/ui/combobox", () => ({
 
 beforeEach(() => {
   search = "";
-  enabledModelsValue = [DEFAULT_MODEL, "anthropic/claude-opus-4-8", "openai/gpt-5.5"];
+  enabledModelsValue = [DEFAULT_MODEL, "anthropic/claude-opus-4-8", TEST_MODELS.reasoning];
   canCreate = true;
   sourceAutomation = null;
   sourcesById = {};
@@ -175,7 +186,7 @@ beforeAll(() => {
 });
 
 async function chooseTeam(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(screen.getByRole("combobox", { name: "Team" }));
+  await user.click(teamCombobox());
   await user.click(await screen.findByRole("option", { name }));
 }
 
@@ -187,7 +198,7 @@ describe("NewAutomationPage loading", () => {
     expect(screen.getByRole("status", { name: "Loading automation form" })).toBeInTheDocument();
     // The collapsed-sidebar header stays up so the layout doesn't shift on load.
     expect(screen.getByRole("banner")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Create Automation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New automation" })).not.toBeInTheDocument();
   });
 });
 
@@ -199,15 +210,15 @@ describe("NewAutomationPage template pre-fill", () => {
     fireEvent.click(screen.getByRole("button", { name: "Repository Configuration" }));
     fireEvent.click(screen.getByRole("button", { name: "acme/api" }));
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Select a team");
-    expect(screen.getByRole("button", { name: "Create Automation" })).toBeDisabled();
+    expect(teamCombobox()).toHaveTextContent("Select a team");
+    expect(screen.getByRole("button", { name: "Create automation" })).toBeDisabled();
     fireEvent.submit(container.querySelector("form")!);
     expect(browserApiFetch).not.toHaveBeenCalled();
 
     await chooseTeam(user, "Engineering");
     fireEvent.click(screen.getByRole("button", { name: "Repository Configuration" }));
     fireEvent.click(screen.getByRole("button", { name: "acme/api" }));
-    expect(screen.getByRole("button", { name: "Create Automation" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Create automation" })).toBeEnabled();
     fireEvent.submit(container.querySelector("form")!);
     await waitFor(() => expect(push).toHaveBeenCalledWith("/automations/new-auto"));
     expect(JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body))).toMatchObject({
@@ -221,8 +232,8 @@ describe("NewAutomationPage template pre-fill", () => {
     const user = userEvent.setup();
     render(<NewAutomationPage />);
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
-    await user.click(screen.getByRole("combobox", { name: "Team" }));
+    expect(teamCombobox()).toHaveTextContent("Engineering");
+    await user.click(teamCombobox());
     expect(screen.queryByRole("option", { name: "Workspace (no team)" })).not.toBeInTheDocument();
     expect(screen.getByRole("option", { name: "Design" })).toBeInTheDocument();
   });
@@ -233,8 +244,8 @@ describe("NewAutomationPage template pre-fill", () => {
     fireEvent.click(screen.getByRole("button", { name: "Repository Configuration" }));
     fireEvent.click(screen.getByRole("button", { name: "acme/api" }));
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Workspace (no team)");
-    expect(screen.getByRole("button", { name: "Create Automation" })).toBeEnabled();
+    expect(teamCombobox()).toHaveTextContent("Workspace (no team)");
+    expect(screen.getByRole("button", { name: "Create automation" })).toBeEnabled();
     fireEvent.submit(container.querySelector("form")!);
     await waitFor(() => expect(push).toHaveBeenCalledWith("/automations/new-auto"));
     expect(JSON.parse(String(vi.mocked(browserApiFetch).mock.calls[0][1]?.body)).teamId).toBeNull();
@@ -247,9 +258,7 @@ describe("NewAutomationPage template pre-fill", () => {
       const user = userEvent.setup();
       const { container } = render(<NewAutomationPage />);
       expect(screen.getByDisplayValue("Find bugs")).toBeInTheDocument();
-      expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent(
-        teamId ? "Engineering" : "Workspace (no team)"
-      );
+      expect(teamCombobox()).toHaveTextContent(teamId ? "Engineering" : "Workspace (no team)");
       await chooseTeam(user, teamId ? "Workspace (no team)" : "Engineering");
       const scopeQuery = teamId ? "?teamId=team-1" : "";
       expect(screen.getByRole("link", { name: "Back to automations" })).toHaveAttribute(
@@ -268,10 +277,10 @@ describe("NewAutomationPage template pre-fill", () => {
   it("follows an in-place change of the query-selected team", () => {
     search = "teamId=team-1";
     const view = render(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
+    expect(teamCombobox()).toHaveTextContent("Engineering");
     search = "teamId=team-2";
     view.rerender(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Design");
+    expect(teamCombobox()).toHaveTextContent("Design");
     expect(screen.getByRole("link", { name: "Back to automations" })).toHaveAttribute(
       "href",
       "/automations?teamId=team-2"
@@ -281,7 +290,7 @@ describe("NewAutomationPage template pre-fill", () => {
   it("treats the API's workspace filter sentinel as no team scope", () => {
     search = "teamId=null";
     render(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Workspace (no team)");
+    expect(teamCombobox()).toHaveTextContent("Workspace (no team)");
     expect(screen.getByRole("link", { name: "Back to automations" })).toHaveAttribute(
       "href",
       "/automations"
@@ -311,7 +320,7 @@ describe("NewAutomationPage template pre-fill", () => {
     render(<NewAutomationPage />);
 
     expect(replace).toHaveBeenCalledWith(`/automations${query}`);
-    expect(screen.queryByRole("heading", { name: "Create Automation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New automation" })).not.toBeInTheDocument();
   });
 
   it("redirects a team-scoped create link for a team the user does not belong to", () => {
@@ -319,7 +328,7 @@ describe("NewAutomationPage template pre-fill", () => {
     render(<NewAutomationPage />);
 
     expect(replace).toHaveBeenCalledWith("/automations?teamId=team-3");
-    expect(screen.queryByRole("heading", { name: "Create Automation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New automation" })).not.toBeInTheDocument();
   });
 
   it("pre-fills the form from a known template and leaves the repository empty", () => {
@@ -360,7 +369,7 @@ describe("NewAutomationPage template pre-fill", () => {
 
     expect(screen.getByDisplayValue("Scan codebase for vulnerabilities")).toBeInTheDocument();
     // Falls back to the enabled default model rather than the unenabled suggestion.
-    expect(screen.getByText("claude sonnet 4.6")).toBeInTheDocument();
+    expect(screen.getByText("claude sonnet 5.6")).toBeInTheDocument();
     expect(screen.queryByText("claude opus 4.8")).not.toBeInTheDocument();
   });
 });
@@ -374,7 +383,7 @@ describe("NewAutomationPage duplicate", () => {
     triggerType: "schedule",
     scheduleCron: "30 6 * * 1",
     scheduleTz: "UTC",
-    model: "openai/gpt-5.5",
+    model: TEST_MODELS.reasoning,
     reasoningEffort: null,
     eventType: null,
     triggerConfig: null,
@@ -390,7 +399,7 @@ describe("NewAutomationPage duplicate", () => {
 
     expect(screen.getByDisplayValue("Nightly review (copy)")).toBeInTheDocument();
     expect(screen.getByDisplayValue("Review yesterday's commits")).toBeInTheDocument();
-    expect(screen.getByText("gpt 5.5")).toBeInTheDocument();
+    expect(screen.getByText("noop reasoning")).toBeInTheDocument();
     expect(screen.getByText(/duplicating/i)).toBeInTheDocument();
   });
 
@@ -403,7 +412,7 @@ describe("NewAutomationPage duplicate", () => {
     search = "from=auto-1&teamId=team-1";
     render(<NewAutomationPage />);
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Design");
+    expect(teamCombobox()).toHaveTextContent("Design");
     expect(screen.getByText("acme/api")).toBeInTheDocument();
   });
 
@@ -454,7 +463,7 @@ describe("NewAutomationPage duplicate", () => {
     search = "from=auto-1&teamId=team-1";
     render(<NewAutomationPage />);
 
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
+    expect(teamCombobox()).toHaveTextContent("Engineering");
     expect(screen.getByText(/can't create automations in its team/i)).toBeInTheDocument();
     expect(screen.getByText("No repository")).toBeInTheDocument();
   });
@@ -463,11 +472,11 @@ describe("NewAutomationPage duplicate", () => {
     sourceAutomation = { ...source, ownerTeamId: "team-archived" };
     search = "from=auto-1&teamId=team-1";
     const view = render(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
+    expect(teamCombobox()).toHaveTextContent("Engineering");
 
     search = "from=auto-1&teamId=team-2";
     view.rerender(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Design");
+    expect(teamCombobox()).toHaveTextContent("Design");
   });
 
   it("doesn't need the repository catalog to copy a repo-less source", () => {
@@ -502,11 +511,11 @@ describe("NewAutomationPage duplicate", () => {
     sourceAutomation = source;
     search = "from=auto-1&teamId=team-1";
     const view = render(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Workspace");
+    expect(teamCombobox()).toHaveTextContent("Workspace");
 
     search = "from=auto-1&teamId=team-1&requireTeam=true";
     view.rerender(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
+    expect(teamCombobox()).toHaveTextContent("Engineering");
   });
 
   it("copies only the repositories the viewer can pick", async () => {
@@ -536,7 +545,7 @@ describe("NewAutomationPage duplicate", () => {
     search = "from=auto-1";
     const view = render(<NewAutomationPage />);
     expect(screen.getByRole("alert")).toHaveTextContent(/retrying/i);
-    expect(screen.queryByRole("heading", { name: "Create Automation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New automation" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Start from a blank form" })).toHaveAttribute(
       "href",
       "/automations/new"
@@ -558,7 +567,7 @@ describe("NewAutomationPage duplicate", () => {
 
     teamsError = null;
     view.rerender(<NewAutomationPage />);
-    expect(screen.getByRole("combobox", { name: "Team" })).toHaveTextContent("Engineering");
+    expect(teamCombobox()).toHaveTextContent("Engineering");
     expect(screen.getByText(/can't create automations in its team/i)).toBeInTheDocument();
   });
 
@@ -637,7 +646,7 @@ describe("NewAutomationPage duplicate", () => {
     search = "from=auto-1";
     render(<NewAutomationPage />);
 
-    expect(screen.queryByRole("heading", { name: "Create Automation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New automation" })).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Loading automation form" })).toBeInTheDocument();
   });
 

@@ -58,9 +58,19 @@ variable "github_deploy" {
 variable "ec2_sandboxes" {
   description = "Run sandboxes as EC2 instances in this account instead of on Modal; see docs/EC2_SANDBOX_PROVIDER.md. `{}` creates the sandbox network the base AMI is built in; adding `ami_id` switches the deployment to it."
   type = object({
-    ami_id        = optional(string)
-    instance_type = optional(string)
-    subnet_cidr   = optional(string)
+    ami_id                  = optional(string)
+    instance_type           = optional(string)
+    subnet_cidr             = optional(string)
+    retention_ms            = optional(number)
+    unattended_retention_ms = optional(number)
+  })
+  default = null
+}
+
+variable "web" {
+  description = "Run the web app on this instance, behind the same Caddy, instead of on Vercel or Cloudflare. Null leaves it where it is. `hostname` must differ from the control plane's and resolve to the same Elastic IP. See docs/AWS_BRING_UP.md."
+  type = object({
+    hostname = string
   })
   default = null
 }

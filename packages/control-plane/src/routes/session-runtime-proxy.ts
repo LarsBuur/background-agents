@@ -24,7 +24,6 @@ import {
   viewerFromContext,
 } from "../authorization/session-admission";
 import { resolverDecides } from "../authorization/teams-enforcement";
-import type { SubscriptionProviderId } from "@open-inspect/shared/types/provider-accounts";
 import { SessionInternalPaths, type SessionInternalPath } from "../session/contracts";
 import type { Env } from "../types";
 import {
@@ -35,7 +34,6 @@ import {
   requireSession,
   SCM_AGNOSTIC_SANDBOX_FALLBACK_ROUTE,
   SCM_AGNOSTIC_HANDLER_AUTHENTICATED_ROUTE,
-  SCM_AGNOSTIC_SANDBOX_ROUTE,
   SCM_AGNOSTIC_HUMAN_USER_ROUTE,
   SCM_AGNOSTIC_USER_OR_SERVICE_ROUTE,
   SCM_CREDENTIALS_ROUTE,
@@ -87,22 +85,6 @@ function simpleProxy(config: SimpleProxyConfig): ProxyHandler {
     }
 
     return response;
-  };
-}
-
-function legacyTokenRefresh(
-  provider: SubscriptionProviderId,
-  internalPath: SessionInternalPath
-): ProxyHandler {
-  return async (_request, _env, params, ctx) => {
-    const binding = await new SessionIndexStore(ctx.db).getProviderAuthForProvider(
-      params.id,
-      provider
-    );
-    if (binding?.authMode !== "legacy_scoped_oauth") {
-      return error("Session does not use legacy scoped OAuth for this provider", 409);
-    }
-    return ctx.sessionRuntime.fetch(params.id, internalPath, { method: "POST" });
   };
 }
 
@@ -185,8 +167,9 @@ async function handleParticipantProfiles(
 
 /**
  * The capabilities a snapshot reports, limited for a token to what the routes that accept tokens
- * let it do: read and prompt. Lifecycle, sandbox, deletion, and sharing routes refuse tokens
- * whatever the grant holds, so reporting them would tell a client it can do what it cannot.
+ * let it do: read, prompt, and stop, archive, unarchive, or rename. Sandbox, deletion, and sharing
+ * routes refuse tokens whatever the grant holds, so reporting them would tell a client it can do
+ * what it cannot.
  */
 function tokenReachableCapabilities(
   capabilities: SessionCapabilities,
@@ -195,7 +178,6 @@ function tokenReachableCapabilities(
   if (!viaToken) return capabilities;
   return {
     ...capabilities,
-    canManageLifecycle: false,
     canDelete: false,
     canSandbox: false,
     canManageCollaborators: false,
@@ -379,10 +361,14 @@ async function handleBudgetUpdate(
   });
 }
 
-/** Every proxied session operation, by the name its route is known by. */
-const LIFECYCLE = admit({
+/**
+ * Admission for renaming, archiving, and unarchiving a session: session lifecycle, open to
+ * personal access tokens granted `sessions.lifecycle`.
+ */
+const LIFECYCLE_WITH_TOKENS = admit({
   ...GITHUB_USER_OR_SERVICE_ROUTE,
   authorization: requireSession("lifecycle"),
+  personalAccessTokens: "accept",
 });
 
 export const sessionRuntimeProxyRoutes = new Hono<ControlPlaneHonoEnv>();
@@ -411,6 +397,7 @@ sessionRuntimeProxyRoutes.post(
     authorization: requireSession("lifecycle", {
       actorlessGrants: [{ service: "linear-bot" }],
     }),
+    personalAccessTokens: "accept",
   }),
   (c) =>
     dispatchSession(
@@ -470,7 +457,12 @@ sessionRuntimeProxyRoutes.get(
   "/sessions/:id/messages",
   admit({
     ...GITHUB_USER_OR_SERVICE_ROUTE,
-    authorization: requireSession("read"),
+    authorization: requireSession("read", {
+      // slack-bot: reads whether a Slack prompt is still queued or running
+      // before it clears the thread's Slack status, from a completion or a stop
+      // event, with no actor to assert. Only as a channel-scoped publication read.
+      actorlessGrants: [{ service: "slack-bot", slackPostOnly: true }],
+    }),
     personalAccessTokens: "accept",
   }),
   (c) =>
@@ -486,16 +478,6 @@ sessionRuntimeProxyRoutes.post(
     authorization: requireSession("collaborate"),
   }),
   (c) => dispatchSession(c, handleCreatePR)
-);
-sessionRuntimeProxyRoutes.post(
-  "/sessions/:id/openai-token-refresh",
-  admit({ ...SCM_AGNOSTIC_SANDBOX_ROUTE, authorization: NO_AUTHORIZATION }),
-  (c) => dispatchSession(c, legacyTokenRefresh("openai", SessionInternalPaths.openaiTokenRefresh))
-);
-sessionRuntimeProxyRoutes.post(
-  "/sessions/:id/xai-token-refresh",
-  admit({ ...SCM_AGNOSTIC_SANDBOX_ROUTE, authorization: NO_AUTHORIZATION }),
-  (c) => dispatchSession(c, legacyTokenRefresh("xai", SessionInternalPaths.xaiTokenRefresh))
 );
 sessionRuntimeProxyRoutes.post(
   "/sessions/:id/scm-credentials",
@@ -518,13 +500,13 @@ sessionRuntimeProxyRoutes.get(
       simpleProxy({ internalPath: SessionInternalPaths.tunnelUrls, runtimeMethod: "GET" })
     )
 );
-sessionRuntimeProxyRoutes.patch("/sessions/:id/title", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.patch("/sessions/:id/title", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.updateTitle))
 );
-sessionRuntimeProxyRoutes.post("/sessions/:id/archive", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.post("/sessions/:id/archive", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.archive))
 );
-sessionRuntimeProxyRoutes.post("/sessions/:id/unarchive", LIFECYCLE, (c) =>
+sessionRuntimeProxyRoutes.post("/sessions/:id/unarchive", LIFECYCLE_WITH_TOKENS, (c) =>
   dispatchSession(c, lifecycleProxy(SessionInternalPaths.unarchive))
 );
 sessionRuntimeProxyRoutes.patch(

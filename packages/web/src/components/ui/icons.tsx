@@ -469,6 +469,27 @@ export function GoogleIcon({ className }: IconProps) {
   );
 }
 
+/** A neutral cloud glyph for Amazon Bedrock; inherits the theme color. */
+export function AwsIcon({ className }: IconProps) {
+  return (
+    <svg
+      className={className}
+      data-testid="aws-icon"
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M7 18a4 4 0 01-.6-7.96A5.5 5.5 0 0117 8.5a4.75 4.75 0 01.5 9.5H7z"
+      />
+    </svg>
+  );
+}
+
 export function GitPrIcon({ className }: IconProps) {
   return (
     <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -946,6 +967,32 @@ export function IntegrationsIcon({ className }: IconProps) {
       strokeLinejoin="round"
     >
       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ className, ...props }: IconProps) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" {...props}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M5.25 5.65c0-.86.92-1.4 1.67-.98l11.54 6.35a1.13 1.13 0 010 1.96L6.92 19.33c-.75.42-1.67-.12-1.67-.98V5.65z"
+      />
+    </svg>
+  );
+}
+
+export function TrashIcon({ className, ...props }: IconProps) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24" {...props}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M19 7l-.87 12.14A2 2 0 0116.14 21H7.86a2 2 0 01-1.99-1.86L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+      />
     </svg>
   );
 }

@@ -59,6 +59,7 @@ export interface EnvConfig {
   DEPLOYMENT_NAME: string;
   APP_NAME?: string; // Display name for user-visible UI, PR footers, and HTTP User-Agent headers
   GITHUB_BOT_USERNAME: string; // GitHub App bot login used for self-origin checks
+  ENABLE_NOOP_PROVIDER?: string; // "true" exposes the noop test model provider
   SCM_PROVIDER?: string; // Source control provider for this deployment (default: github)
   WORKER_URL?: string; // Base URL for the worker (for callbacks)
   WEB_APP_URL?: string; // Base URL for the web app (for PR links)
@@ -115,6 +116,8 @@ export interface EnvConfig {
   SANDBOX_INACTIVITY_TIMEOUT_MS?: string; // Inactivity timeout in ms; defaults to DEFAULT_INACTIVITY_CONFIG.timeoutMs
   SANDBOX_UNATTENDED_INACTIVITY_TIMEOUT_MS?: string; // Unattended inactivity timeout in ms; defaults to DEFAULT_INACTIVITY_CONFIG.unattendedTimeoutMs
   SANDBOX_BOOT_TIMEOUT_MS?: string; // Longest a connected sandbox may boot before it is failed, in ms; defaults to DEFAULT_BOOT_BUDGET_CONFIG
+  SANDBOX_RETENTION_MS?: string; // How long a stopped sandbox is kept, in ms, on providers that never delete one; defaults to DEFAULT_SANDBOX_RETENTION_CONFIG.retentionMs
+  SANDBOX_UNATTENDED_RETENTION_MS?: string; // The same for automation, GitHub bot, archived and cancelled sessions; defaults to DEFAULT_SANDBOX_RETENTION_CONFIG.unattendedRetentionMs
   EXECUTION_TIMEOUT_MS?: string; // Max processing time for one message before auto-fail, for sessions and for the automation runs watching them; overridden per session by sandboxTimeoutMs, and falls back to DEFAULT_SANDBOX_TIMEOUT_SECONDS
   SECRETS_CAP_ENFORCEMENT?: string; // "enforce" (default) fails spawn/build on oversized secret payloads; set "warn" to only log
   TEAMS_ENFORCEMENT?: string; // "off" | "shadow" (default) | "on"

@@ -14,6 +14,7 @@ import { normalizeGitHubEvent } from "@open-inspect/shared/triggers";
 import { signedControlPlaneFetch } from "./internal-auth";
 import {
   issueCommentPayloadSchema,
+  organizationMemberRemovedPayloadSchema,
   pullRequestOpenedPayloadSchema,
   reviewCommentPayloadSchema,
   reviewRequestedPayloadSchema,
@@ -30,6 +31,7 @@ import {
   reviewRequestLogins,
   type HandlerResult,
 } from "./handlers";
+import { handleOrganizationMemberRemoved } from "./organization-membership";
 import { createKvCacheStore } from "@open-inspect/shared/cache-store";
 import { toAutofixEnvelope } from "./autofix-ingress";
 
@@ -176,9 +178,13 @@ const COMMENTED_SKIP_REASONS: ReadonlySet<string> = new Set([
   "not_member",
   "target_team_missing_grant",
   "team_archived",
+  "team_required",
   "invalid_inline_flags",
   "model_preferences_unavailable",
   "harness_model_incompatible",
+  "no_selectable_model",
+  "provider_not_connected",
+  "provider_selection_unavailable",
 ]);
 
 async function handleWebhook(
@@ -337,6 +343,16 @@ function dispatchHandler(
         if (!parsed.success)
           throw new Error("Malformed pull_request_review_comment created payload");
         return handleReviewComment(env, log, parsed.data, traceId);
+      }
+      return Promise.resolve({
+        outcome: "skipped",
+        skip_reason: "unsupported_action",
+      });
+    case "organization":
+      if (p.action === "member_removed") {
+        const parsed = organizationMemberRemovedPayloadSchema.safeParse(payload);
+        if (!parsed.success) throw new Error("Malformed organization member_removed payload");
+        return handleOrganizationMemberRemoved(env, log, parsed.data, traceId);
       }
       return Promise.resolve({
         outcome: "skipped",

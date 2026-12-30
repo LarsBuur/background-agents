@@ -10,7 +10,7 @@ output "project_name" {
 
 output "production_url" {
   description = "The production URL of the project"
-  value       = var.custom_domain != null ? "https://${var.custom_domain}" : "https://${vercel_project.this.name}.vercel.app"
+  value       = "https://${vercel_project.this.name}.vercel.app"
 }
 
 output "custom_domain" {
@@ -25,5 +25,5 @@ output "root_directory" {
 
 output "serverless_region" {
   description = "The configured function region of the Vercel project"
-  value       = vercel_project.this.serverless_function_region
+  value       = try(one(vercel_project.this.resource_config.function_default_regions), null)
 }

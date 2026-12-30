@@ -1,9 +1,13 @@
 name: Deploy Web
 
 on:
-  # NOTE (fork): push:[main] auto-deploy removed. This fork deploys the
-  # dreamplan Vercel project manually (`vercel deploy --prod`); upstream CI
-  # targets a different project via secrets. Manual trigger kept.
+  push:
+    branches: [main]
+    paths:
+      - "packages/web/**"
+      - "packages/shared/**"
+      - ".github/workflows/deploy-web.yml"
+      - ".nvmrc"
   workflow_dispatch: # Allow manual trigger
 
 permissions:
@@ -38,13 +42,13 @@ jobs:
 
       - name: Checkout
         if: steps.check-secrets.outputs.configured == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Node.js
         if: steps.check-secrets.outputs.configured == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: "npm"
 
       - name: Install dependencies
